@@ -387,7 +387,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   var CFG = { url: 'https://ycdtuebjuczbgizlergv.supabase.co', key: 'sb_publishable_KQA7qbKUN36lmrsEUK0LDA_aRauCKsX' };
   var CACHE = 'pulse-store-cache-v1', POLL = 3000;
   var off = /[?&]offline(=|&|$)/.test(location.search);
-  var subs = [], state = null, version = 0, busy = false;
+  var subs = [], state = null, version = 0, busy = false, hubP = null;
 
   function rpc(name, body) {
     return fetch(CFG.url + '/rest/v1/rpc/' + name, {
@@ -448,6 +448,23 @@ document.addEventListener('DOMContentLoaded', async function() {
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
     newRequest: function (p) { return after(rpc('pulse_new_request', { p: p })); },
     reset: function () { return rpc('pulse_reset').then(function (s) { set(s, 'live'); return state; }); },
+    /* Audience: the Nova Bank customers that a targeting (cards, include rows, exclude rows) selects, from the shared
+       customers and transactions. Returns { groups: [[card mask, customers]], removed: [...], samples: [ids] }. */
+    audience: function (tg, mask) { return rpc('pulse_audience', { p_tg: tg || {}, p_mask: mask || 0 }); },
+    setTargeting: function (offerId, tg) { return after(rpc('pulse_set_targeting', { p_offer: offerId, p_tg: tg })); },
+    hub: function () { return hubP || (hubP = rpc('pulse_hub_meta').catch(function (e) { hubP = null; throw e; })); },
+    /* Card counts from audience groups: bit (1 << (card id - 1)) for each card product */
+    reach: function (groups, sel) {
+      var r = { customers: 0, cards: 0, byCard: {} };
+      (groups || []).forEach(function (g) {
+        var m = g[0], n = g[1], hit = m & sel; if (!hit) return;
+        r.customers += n;
+        for (var id = 1; id <= 16; id++) if (hit & (1 << (id - 1))) { r.cards += n; r.byCard[id] = (r.byCard[id] || 0) + n; }
+      });
+      return r;
+    },
+    maskOf: function (ids) { return (ids || []).reduce(function (m, id) { return m | (1 << (id - 1)); }, 0); },
+    tgKey: function (tg) { tg = tg || {}; return JSON.stringify([tg.inc || [], tg.exc || []]); },
     /* helpers */
     logo: function (domain, size) { return 'https://img.logo.dev/' + domain + '?token=pk_PCfI5A2ISc2tZmQNIql7Ww&size=' + (size || 128) + '&format=png&retina=true'; },
     bankRow: function (offer, bank) { return ((state && state.banksByOffer[offer.id || offer]) || []).filter(function (b) { return b.bank === (bank || 'Nova Bank'); })[0] || null; },
@@ -494,6 +511,20 @@ document.addEventListener('DOMContentLoaded', async function() {
   /* UAE banks only. On the first render the bank is not loaded yet, so read the saved bank choice;
      with no saved choice the demo starts on a UAE bank. */
   var savedBank = function () { try { return JSON.parse(localStorage.getItem('lune-oa-bank-v1') || 'null'); } catch (e) { return null; } };
+  /* Programme tier thresholds in AED earned (6,000 / 15,000 / 40,000 pts). Never stored on the bank: the demo setup copies
+     and saves the bank object, so a plain field leaked into the next bank (GoTyme). Clean up any saved copy of these values. */
+  var PS_TIERS = { Gold: 60, Platinum: 150, Black: 400 };
+  var ours = function (t) { return !!t && t.Gold === 60 && t.Platinum === 150 && t.Black === 400 && Object.keys(t).length === 3; };
+  try { var sb0 = JSON.parse(localStorage.getItem('lune-oa-bank-v1') || 'null'); if (sb0 && ours(sb0.tiers)) { delete sb0.tiers; localStorage.setItem('lune-oa-bank-v1', JSON.stringify(sb0)); } } catch (e) {}
+  var tiersOn = function (B) {
+    if (!B) return;
+    var d = Object.getOwnPropertyDescriptor(B, 'tiers');
+    if (d && d.get && d.get.__ps) return;
+    var own = d && !d.get ? d.value : undefined;
+    if (ours(own)) own = undefined;
+    var get = function () { return uae() && PS.state ? PS_TIERS : own; }; get.__ps = 1;
+    Object.defineProperty(B, 'tiers', { configurable: true, enumerable: false, get: get, set: function (v) { own = v; } });
+  };
   var uae = function () { var B = window.BANK || savedBank(); if (!B) return true; return B.region ? B.region === 'me' : (B.cur || 'AED') === 'AED'; };
   var bankCode = function () { try { if (typeof window.BANK_CODE === 'function') return window.BANK_CODE(); } catch (e) {} return ((window.BANK && window.BANK.en) || 'Nova').split(' ')[0].toUpperCase(); };
   var swapAll = function (o, from, to) {
@@ -624,6 +655,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
     var s = PS.state;
+    tiersOn(window.BANK);   // also clears leaked values on a bank outside the UAE
     if (OFFERS && OFFERS.__psSig && !uae()) {   // store data is in place but the bank is not in the UAE: start again from the wallet's own data
       if (!window.__psReload) { window.__psReload = 1; location.reload(); }
       return;
@@ -631,7 +663,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     if (!s || !uae() || !OFFERS) return;
     var rt = window.REGION_TEXT;   // the wallet shows Uber as Careem in the UAE; the store has both brands, so Uber stays Uber
     if (rt && !rt.__ps) { window.REGION_TEXT = function (v) { return typeof v === 'string' && uae() && PS.state ? rt(v.replace(/Uber/g, '\u0001')).replace(/\u0001/g, 'Uber') : rt(v); }; window.REGION_TEXT.__ps = 1; }
-    if (window.BANK && (window.BANK.cur || 'AED') === 'AED') window.BANK.tiers = { Gold: 60, Platinum: 150, Black: 400 };   // AED earned = 6,000 / 15,000 / 40,000 pts
+    tiersOn(window.BANK);
     if (window.UAE_EXTRA_OFFERS && !OFFERS.__uaex) return;     // wait for the wallet's own UAE merges
     if (window.REGION_APPLY && !OFFERS.__region) return;
     var sig = s.version + '|' + (GIFTCARDS && GIFTCARDS.__top);
