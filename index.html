@@ -706,6 +706,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       };
       var a0 = comp.activate, d0 = comp.deactivate;
       comp.activate = function (id) { var was = (this.state.active || []).indexOf(id) >= 0; var r = a0.apply(this, arguments); if (!was) send(id, true); return r; };
+      comp.__psSend = send;
       if (typeof d0 === 'function') comp.deactivate = function (id) { var was = (this.state.active || []).indexOf(id) >= 0; var r = d0.apply(this, arguments); if (was) send(id, false); return r; };
     }
     if (comp && comp.state) {   // keep the customer's lists pointing at offers that still exist
@@ -714,6 +715,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         .filter(function (id, i, a) { return id && a.indexOf(id) === i; });
       if (!act.length) act = list.filter(function (x) { return x.ps && x.channel !== 'Online'; }).slice(0, 2).map(function (x) { return x.id; });
       comp.state.active = act;
+      if (comp.__psSend && !comp.__psSynced) { comp.__psSynced = 1; act.forEach(function (id) { comp.__psSend(id, true); }); }   // offers this wallet already shows as active count too (no change when already saved)
       if (comp.state.detail && !ids[comp.state.detail]) comp.state.detail = null;
     }
     OFFERS.__psSig = sig;
