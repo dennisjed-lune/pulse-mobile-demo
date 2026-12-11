@@ -404,6 +404,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     s.partners.forEach(function (p) { s.partnerById[p.id] = p; });
     s.offers.forEach(function (o) { s.offerById[o.id] = o; o.brand = s.brandById[o.brand_id] || { name: o.brand_id }; o.partner = s.partnerById[o.partner_id] || null; });
     s.offer_banks.forEach(function (b) { (s.banksByOffer[b.offer_id] = s.banksByOffer[b.offer_id] || []).push(b); });
+    s.actBy = {}; (s.activations || []).forEach(function (a) { s.actBy[a.offer_id + '|' + a.bank] = +a.n || 0; });   // wallet activations (005)
     byDate(s);
     return s;
   }
@@ -413,8 +414,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     var today = s.today || new Date().toISOString().slice(0, 10);
     s.offers.forEach(function (o) {
       if (o.kind !== 'clo') return;
-      var rows = s.banksByOffer[o.id] || [], ended = !!o.end_date && o.end_date < today, started = !!o.start_date && o.start_date <= today;
+      var rows = s.banksByOffer[o.id] || [], ended = !!o.end_date && o.end_date < today;
       rows.forEach(function (b) {
+        var st = b.start_date || o.start_date, started = !!st && st <= today;   // a bank can set its own start date (004)
         if ((b.status === 'accepted' || b.status === 'live') && ended) b.status = 'ended';
         else if (b.status === 'accepted' && started) b.status = 'live';
       });
@@ -445,6 +447,10 @@ document.addEventListener('DOMContentLoaded', async function() {
     subscribe: function (fn) { subs.push(fn); if (state) fn(state, 'cache'); return function () { subs = subs.filter(function (x) { return x !== fn; }); }; },
     refresh: load,
     move: function (offerId, action, args) { return after(rpc('pulse_move', { p_offer: offerId, p_action: action, p_args: args || {} })); },
+    /* The bank moves its own start date of an accepted offer. Today = go live now. */
+    bankStart: function (offerId, bank, from, by) { return after(rpc('pulse_bank_start', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_from: from, p_by: by || null })); },
+    activate: function (offerId, bank, customer, on) { return after(rpc('pulse_activate', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_customer: customer, p_on: !!on })); },
+    activations: function (offerId, bank) { return (state && state.actBy && state.actBy[offerId + '|' + (bank || 'Nova Bank')]) || 0; },
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
     newRequest: function (p) { return after(rpc('pulse_new_request', { p: p })); },
     reset: function () { return rpc('pulse_reset').then(function (s) { set(s, 'live'); return state; }); },
@@ -467,6 +473,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     tgKey: function (tg) { tg = tg || {}; return JSON.stringify([tg.inc || [], tg.exc || []]); },
     /* helpers */
     logo: function (domain, size) { return 'https://img.logo.dev/' + domain + '?token=pk_PCfI5A2ISc2tZmQNIql7Ww&size=' + (size || 128) + '&format=png&retina=true'; },
+    startOf: function (offer, bank) { var o = offer.id ? offer : (state && state.offerById[offer]) || {}, r = S.bankRow(o, bank); return (r && r.start_date) || o.start_date; },
     bankRow: function (offer, bank) { return ((state && state.banksByOffer[offer.id || offer]) || []).filter(function (b) { return b.bank === (bank || 'Nova Bank'); })[0] || null; },
     partnerOn: function (o) { return !o.partner || o.partner.enabled !== false; },
     /* What a Nova Bank customer sees in the wallet: CLO offers Nova accepted or runs, and affiliate,
@@ -587,8 +594,8 @@ document.addEventListener('DOMContentLoaded', async function() {
     if (r.channel === 'Online') { r.psApp = true; r.channel = 'In-store'; }   // card-linked online: a card offer in the brand's app, with card steps, not a link offer
     else r.place = 'All ' + b.name + ' branches in the UAE';
     if (typeof r.deal === 'string') r.deal = r.deal.replace(/\s+(today|tonight|this weekend)\b/i, '');   // the template's one-day wording; store offers run to their end date
-    var start = PS.daysFrom(o.start_date);
-    if (start > 0) { r.meta = 'Starts ' + longDate(o.start_date); r.validity = longDate(o.start_date) + ' to ' + longDate(o.end_date); }
+    var sd = PS.startOf(o), start = PS.daysFrom(sd);   // the bank's own start date when it set one
+    if (start > 0) { r.meta = 'Starts ' + longDate(sd); r.validity = longDate(sd) + ' to ' + longDate(o.end_date); }
     if (window.OFFER_COVERS && window.OFFER_COVERS[t.id]) window.OFFER_COVERS[r.id] = window.OFFER_COVERS[t.id];
     return r;
   }
@@ -688,6 +695,18 @@ document.addEventListener('DOMContentLoaded', async function() {
         .map(function (o) { return giftRecord(o, GIFTCARDS.__psBase); });
       GIFTCARDS.splice.apply(GIFTCARDS, [0, GIFTCARDS.length].concat(gifts));
       hide(GIFTCARDS, GIFTCARDS.__psBase, gifts);
+    }
+    if (comp && !comp.__psAct && typeof comp.activate === 'function') {   // Activate and Turn off go to the store, so LuneHub counts them (005)
+      comp.__psAct = 1;
+      var cust = function () { var k = 'pulse-wallet-customer', v = localStorage.getItem(k); if (!v) { v = 'WALLET-' + Math.random().toString(16).slice(2, 8).toUpperCase(); localStorage.setItem(k, v); } return v; };
+      var send = function (id, on) {
+        var x = OFFERS.filter(function (y) { return y.id === id; })[0];
+        if (!x || !x.ps || !PS.state || !PS.state.offerById[x.ps] || PS.state.offerById[x.ps].kind !== 'clo') return;
+        PS.activate(x.ps, 'Nova Bank', cust(), on).catch(function (e) { console.warn('[PulseStore] activation not saved:', e.message); });
+      };
+      var a0 = comp.activate, d0 = comp.deactivate;
+      comp.activate = function (id) { var was = (this.state.active || []).indexOf(id) >= 0; var r = a0.apply(this, arguments); if (!was) send(id, true); return r; };
+      if (typeof d0 === 'function') comp.deactivate = function (id) { var was = (this.state.active || []).indexOf(id) >= 0; var r = d0.apply(this, arguments); if (was) send(id, false); return r; };
     }
     if (comp && comp.state) {   // keep the customer's lists pointing at offers that still exist
       var ids = {}, byTpl = {}; list.forEach(function (x) { ids[x.id] = 1; if (x.psTpl && !byTpl[x.psTpl]) byTpl[x.psTpl] = x.id; });
