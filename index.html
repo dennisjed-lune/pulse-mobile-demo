@@ -491,7 +491,10 @@ document.addEventListener('DOMContentLoaded', async function() {
   if (!PS) return;
   var MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var clone = function (x) { return JSON.parse(JSON.stringify(x)); };
-  var uae = function () { var r = window.BANK && window.BANK.region; return !r || r === 'me'; };
+  /* UAE banks only. On the first render the bank is not loaded yet, so read the saved bank choice;
+     with no saved choice the demo starts on a UAE bank. */
+  var savedBank = function () { try { return JSON.parse(localStorage.getItem('lune-oa-bank-v1') || 'null'); } catch (e) { return null; } };
+  var uae = function () { var B = window.BANK || savedBank(); if (!B) return true; return B.region ? B.region === 'me' : (B.cur || 'AED') === 'AED'; };
   var bankCode = function () { try { if (typeof window.BANK_CODE === 'function') return window.BANK_CODE(); } catch (e) {} return ((window.BANK && window.BANK.en) || 'Nova').split(' ')[0].toUpperCase(); };
   var swapAll = function (o, from, to) {
     if (!from || from === to) return o;
@@ -542,16 +545,13 @@ document.addEventListener('DOMContentLoaded', async function() {
       r.game = swapAll(shift(clone(t.game)), t.brand, b.name);
     }
     oneRate(r);
-    var days = PS.daysFrom(o.end_date);
     var row = PS.bankRow(o) || {};
     r.id = o.id.toLowerCase(); r.ps = o.id; r.psTpl = t.id; r.psNew = row.status === 'accepted'; r.psAt = row.decided_at || '';
     r.brand = b.name; r.initial = b.name.charAt(0).toUpperCase();
     r.logo = 'ld:' + b.domain; r.logoBg = '#FFFFFF'; r.logoFg = '#111111';
     r.channel = chan(o.channel); r.cat = b.category; r.value = pct;
     r.valueNote = 'back' + (o.cap ? ', up to AED ' + (+o.cap) : '') + (o.min_spend ? ' when you spend AED ' + (+o.min_spend) + ' or more' : '');
-    r.expiresAt = longDate(o.end_date) + ' at 23:59'; r.validity = 'Until ' + longDate(o.end_date);
-    r.endsIn = days <= 0 ? 'Ends today' : days === 1 ? 'Ends tomorrow' : 'Ends in ' + days + ' days';
-    r.meta = r.endsIn; r.urgent = days <= 3; r.howPaid = 'Paid ' + (o.refund_days || 30) + ' days after your purchase';
+    dates(r, o); r.howPaid = 'Paid ' + (o.refund_days || 30) + ' days after your purchase';
     delete r.city; delete r.place2; delete r.place;   // template copy can name a branch or area
     if (r.channel === 'Online') { r.psApp = true; r.channel = 'In-store'; }   // card-linked online: a card offer in the brand's app, with card steps, not a link offer
     else r.place = 'All ' + b.name + ' branches in the UAE';
@@ -561,17 +561,28 @@ document.addEventListener('DOMContentLoaded', async function() {
     if (window.OFFER_COVERS && window.OFFER_COVERS[t.id]) window.OFFER_COVERS[r.id] = window.OFFER_COVERS[t.id];
     return r;
   }
+  function dates(r, o) {   // validity always comes from the store
+    var days = PS.daysFrom(o.end_date);
+    r.expiresAt = longDate(o.end_date) + ' at 23:59'; r.validity = 'Until ' + longDate(o.end_date);
+    r.endsIn = days <= 0 ? 'Ends today' : days === 1 ? 'Ends tomorrow' : 'Ends in ' + days + ' days';
+    r.meta = r.endsIn; r.urgent = days <= 3;
+  }
+  /* Affiliate and promo offers. The wallet's own record for the brand gives the copy (what qualifies, steps);
+     the store gives the rate and the dates. The store has one rate per offer, so the wallet's built-in
+     rate-by-category table (keyed by the wallet id) is not used: the record takes the store id. */
   function onlineRecord(o, orig) {
-    var w = (o.meta && o.meta.wallet) || {};
-    var same = w.id && orig[w.id] && String(orig[w.id].brand).toLowerCase() === o.brand.name.toLowerCase();
-    if (same) return oneRate(clone(orig[w.id]));   // the wallet record for this brand; otherwise build one from the Amazon record
-    var t = orig.amazon || orig[Object.keys(orig)[0]], r = clone(t), b = o.brand, pct = (+o.reward_pct || 0) + '%';
-    swapAll(r, t.brand, b.name);
-    r.id = o.id.toLowerCase(); r.ps = o.id; r.brand = b.name; r.initial = b.name.charAt(0).toUpperCase();
-    r.logo = 'ld:' + b.domain; r.logoBg = '#FFFFFF'; r.logoFg = '#111111'; r.channel = 'Online'; r.cat = b.category;
+    var w = (o.meta && o.meta.wallet) || {}, b = o.brand, pct = (+o.reward_pct || 0) + '%';
+    var same = w.id && orig[w.id] && String(orig[w.id].brand).toLowerCase() === b.name.toLowerCase();
+    var t = same ? orig[w.id] : (orig.amazon || orig[Object.keys(orig)[0]]), r = clone(t);
+    if (!same) swapAll(r, t.brand, b.name);
+    r.id = o.id.toLowerCase(); r.ps = o.id; r.psTpl = t.id; r.brand = b.name; r.initial = b.name.charAt(0).toUpperCase();
+    if (!same) { r.logo = 'ld:' + b.domain; r.logoBg = '#FFFFFF'; r.logoFg = '#111111'; }
+    r.channel = 'Online'; r.cat = r.cat || b.category;
     r.value = pct; r.deal = o.kind === 'promo' ? pct + ' off with your code' : pct + ' back on ' + b.name + ' orders';
     r.valueNote = o.kind === 'promo' ? 'off at checkout with your bank code' : 'back when you shop through the link';
-    delete r.game; delete r.status;
+    delete r.game; delete r.status; delete r.headline;
+    dates(r, o);
+    if (window.OFFER_COVERS && window.OFFER_COVERS[t.id]) window.OFFER_COVERS[r.id] = window.OFFER_COVERS[t.id];
     return r;
   }
   function giftRecord(o, base) {
@@ -599,19 +610,24 @@ document.addEventListener('DOMContentLoaded', async function() {
   window.__PS_IDS = function (OFFERS, ids, n, inStore) {
     if (!OFFERS.__psSig) return ids;
     var shown = {}, out = [];
-    Array.prototype.forEach.call(OFFERS, function (x) { shown[x.id] = x; });
+    var tpl = {};   // a wallet id the store replaced points at the store record built from it
+    Array.prototype.forEach.call(OFFERS, function (x) { shown[x.id] = x; if (x.psTpl && !tpl[x.psTpl]) tpl[x.psTpl] = x.id; });
     var ok = function (x) { return x && (!inStore || (x.channel !== 'Online' && !x.psApp)); };
     var clo = Array.prototype.filter.call(OFFERS, function (x) { return x.ps && ok(x); })
       .sort(function (a, b) { return (b.psNew - a.psNew) || String(b.psAt).localeCompare(String(a.psAt)); });
     var add = function (id) { if (out.length < n && out.indexOf(id) < 0 && ok(shown[id])) out.push(id); };
     clo.filter(function (x) { return x.psNew; }).forEach(function (x) { add(x.id); });
-    ids.forEach(add);
+    ids.forEach(function (id) { add(shown[id] ? id : tpl[id]); });
     clo.forEach(function (x) { add(x.id); });
     return out;
   };
 
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
     var s = PS.state;
+    if (OFFERS && OFFERS.__psSig && !uae()) {   // store data is in place but the bank is not in the UAE: start again from the wallet's own data
+      if (!window.__psReload) { window.__psReload = 1; location.reload(); }
+      return;
+    }
     if (!s || !uae() || !OFFERS) return;
     var rt = window.REGION_TEXT;   // the wallet shows Uber as Careem in the UAE; the store has both brands, so Uber stays Uber
     if (rt && !rt.__ps) { window.REGION_TEXT = function (v) { return typeof v === 'string' && uae() && PS.state ? rt(v.replace(/Uber/g, '\u0001')).replace(/\u0001/g, 'Uber') : rt(v); }; window.REGION_TEXT.__ps = 1; }
