@@ -789,11 +789,14 @@ document.addEventListener('DOMContentLoaded', async function() {
   var customer = function () {
     var k = 'pulse-wallet-customer', v = store.get(k);
     if (!v || !/^WALLET-[A-F0-9]{16}$/.test(v)) {
-      var bytes = new Uint8Array(8); crypto.getRandomValues(bytes);
-      v = 'WALLET-' + Array.prototype.map.call(bytes, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('').toUpperCase();
+      v = 'WALLET-' + randomHex(8).toUpperCase();
       store.set(k, v);
     }
     return v;
+  };
+  var randomHex = function (bytes) {
+    var b = new Uint8Array(bytes); crypto.getRandomValues(b);
+    return Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
   };
   var members = function () { try { return JSON.parse(store.get(MEMBERS_KEY) || '{}'); } catch (e) { return {}; } };
   var memberOf = function (partnerId, account) {
@@ -912,7 +915,7 @@ document.addEventListener('DOMContentLoaded', async function() {
           if (busy) return;
           var partnerId = s.xfPartner, aed = Math.min(s.xfAmount || 100, Math.max(0, BALANCE_AED - (s.redeemed || 0)));
           var order = { customer_ref: customer(), partner_key: partnerId, destination_points: digitsOf(v.xfGetNum),
-            debit_points: Math.round(aed * PTS), member_id: memberOf(partnerId, xf.account) };
+            debit_points: Math.round(aed * PTS), member_id: memberOf(partnerId, xf.account), idempotency_key: randomHex(16) };
           if (!order.destination_points || !order.debit_points) return confirm0.apply(this, arguments);
           busy = true;
           var t0 = Date.now(), r = confirm0.apply(this, arguments);
