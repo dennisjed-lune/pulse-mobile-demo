@@ -761,7 +761,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 (function () {
   var PS = window.PulseStore;
   if (!PS || PS.offline) return;
-  var DEMO_API = '';
+  var DEMO_API = 'https://pulse-dev.lunedata.io';
   var API_KEY = 'pulse-demo-api', MEMBERS_KEY = 'pulse-wallet-members', POLL_MS = 2000, POLL_MAX = 120;
   var MAPPED = {
     etihad:    { name: 'Etihad Guest', logo: 'ld:etihad.com', unit: 'Etihad Guest Miles', fg: '#FFFFFF', bg: '#B48A48' },
