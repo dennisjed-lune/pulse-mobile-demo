@@ -816,7 +816,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   }
   var R = PS.redemption = {
     create: function (o) { return api('POST', '/redemption_orders', { redemption_order: o }); },
-    get: function (id) { return api('GET', '/redemption_orders/' + id); },
+    get: function (id) { return api('GET', '/redemption_orders/' + id + '?customer_ref=' + encodeURIComponent(customer())); },
     list: function (customerRef) { return api('GET', '/redemption_orders' + (customerRef ? '?customer_ref=' + encodeURIComponent(customerRef) : '')); },
     validate: function (partnerKey, memberId) { return api('POST', '/cosmo/members/validate', { member: { partner_key: partnerKey, member_id: memberId } }); },
     get api() { return base(); }
