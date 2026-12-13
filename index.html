@@ -847,9 +847,11 @@ document.addEventListener('DOMContentLoaded', async function() {
   }
   var shortRef = function (o) { return String(o.reference_number || '').split('-').slice(0, 3).join('-'); };
 
-  function refund(comp, aed, keys, msg) {
+  function refund(comp, aed, keys, msg, partnerId) {
     comp.setState(function (st) {
-      return { redeemed: Math.max(0, (st.redeemed || 0) - aed), history: (st.history || []).filter(function (h) { return keys.indexOf(h.key) < 0; }) };
+      var back = { redeemed: Math.max(0, (st.redeemed || 0) - aed), history: (st.history || []).filter(function (h) { return keys.indexOf(h.key) < 0; }) };
+      if (st.xfDone && st.screen === 'transfer' && st.xfPartner === partnerId) { back.xfDone = false; back.xfAsk = false; }   // still on this transfer's done screen: back to the form, not "on their way"
+      return back;
     });
     if (msg) toast(msg);
   }
@@ -859,7 +861,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         var o = j.order || {};
         if (o.status === 'failed') {
           var why = o.error_message && PARTNER_SAYS.indexOf(o.error_code) >= 0 ? ': ' + o.error_message : '';
-          refund(comp, aed, keys, (partner ? partner.name : 'The partner') + ' did not accept the transfer' + why + '. Your points are back.');
+          refund(comp, aed, keys, (partner ? partner.name : 'The partner') + ' did not accept the transfer' + why + '. Your points are back.', o.partner_key);
         } else if (o.status === 'completed') {
           comp.__psRedeemOrders[o.id] = o;
         } else if ((tries || 0) < POLL_MAX) watch(comp, id, aed, keys, partner, (tries || 0) + 1);
@@ -915,7 +917,7 @@ document.addEventListener('DOMContentLoaded', async function() {
             var o = j.order; self.__psRedeemMine[o.id] = 1; lastRef = shortRef(o); showReference(self);
             watch(self, o.id, aed, mine(), MAPPED[partnerId]);
           }).catch(function (e) {
-            refund(self, aed, mine(), unavailable(e) ? 'Redemption is unavailable right now. Your points are back.' : e.message + '. Your points are back.');
+            refund(self, aed, mine(), unavailable(e) ? 'Redemption is unavailable right now. Your points are back.' : e.message + '. Your points are back.', partnerId);
           }).then(function () { busy = false; });
           return r;
         };
@@ -937,8 +939,16 @@ document.addEventListener('DOMContentLoaded', async function() {
     };
   }
 
-  var apply0 = window.__PS_APPLY;
+  var apply0 = window.__PS_APPLY, copyBy = Date.now() + 5000, copyWait = 0;
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
+    if (window.UI4 && !window.UI_FIX && Date.now() < copyBy) {   // the wallet merges its copy once, on the first render after UI4: hold that render until UI_FIX is in, or strings go missing for good
+      if (!copyWait) copyWait = setInterval(function () {
+        if (!window.UI_FIX && Date.now() < copyBy) return;
+        clearInterval(copyWait);
+        try { comp.setState({}); } catch (e) {}
+      }, 50);
+      throw new Error('wallet copy still loading');
+    }
     var r = apply0 ? apply0.apply(this, arguments) : undefined;
     try { hook(comp); } catch (e) { console.warn('[PulseStore] redemption hooks not set:', e.message); }
     return r;
