@@ -752,6 +752,199 @@ document.addEventListener('DOMContentLoaded', async function() {
   };
 })();
 
+/* Wallet Redeem -> Airlines & hotels <- Pulse demo API (TECH-10874). Cosmo Points sandbox behind Pulse.
+   Confirm on a mapped partner creates a real order in Pulse; Pulse sends it to Cosmo and the wallet polls it.
+   A failed order gives the points back and says why. Link checks the membership with Cosmo first.
+   On load the wallet's balance and history come back from the customer's orders.
+   Partners that are not mapped, banks outside the UAE, ?offline and an empty demo API keep the wallet's own behaviour.
+   Pulse base URL: ?demoApi=https://... once (saved in this browser), ?demoApi= to clear, else DEMO_API below. */
+(function () {
+  var PS = window.PulseStore;
+  if (!PS || PS.offline) return;
+  var DEMO_API = '';
+  var API_KEY = 'pulse-demo-api', MEMBERS_KEY = 'pulse-wallet-members', POLL_MS = 2000, POLL_MAX = 120;
+  var MAPPED = {
+    etihad:    { name: 'Etihad Guest', logo: 'ld:etihad.com', unit: 'Etihad Guest Miles', fg: '#FFFFFF', bg: '#B48A48' },
+    airarabia: { name: 'Air Arabia Airewards', logo: 'ld:airarabia.com', unit: 'Airewards points', fg: '#E3153B', bg: '#FFFFFF' },
+    qatar:     { name: 'Qatar Airways Privilege Club', logo: 'ld:qatarairways.com', unit: 'Avios', fg: '#5C0632', bg: '#FFFFFF' },
+    turkish:   { name: 'Turkish Airlines Miles&Smiles', logo: 'ld:turkishairlines.com', unit: 'Miles&Smiles miles', fg: '#C70A0C', bg: '#FFFFFF' },
+    flynas:    { name: 'flynas nasmiles', logo: 'ld:flynas.com', unit: 'SMILE points', fg: '#00A99D', bg: '#FFFFFF' },
+    accor:     { name: 'Accor ALL', logo: 'ld:all.accor.com', unit: 'Reward points', fg: '#1C1C1C', bg: '#FFFFFF' },
+    ihg:       { name: 'IHG One Rewards', logo: 'ld:ihg.com', unit: 'IHG points', fg: '#1F3A4A', bg: '#FFFFFF' }
+  };
+  var BALANCE_AED = 483.5, PTS = 100;
+  var PARTNER_SAYS = ['BAD_REQUEST', 'BLOCKED_USER', 'DESTINATION_BLOCKED_USER', 'PARTNER_UNAVAILABLE'];   // Cosmo codes whose message is meant for the customer
+
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  };
+  (function () {
+    var m = /[?&]demoApi=([^&]*)/.exec(location.search);
+    if (m) store.set(API_KEY, decodeURIComponent(m[1]) || null);
+  })();
+  var base = function () { return (store.get(API_KEY) || DEMO_API || '').replace(/\/+$/, ''); };
+  var uae = function () { var B = window.BANK; if (!B) return true; return B.region ? B.region === 'me' : (B.cur || 'AED') === 'AED'; };
+  var on = function (partnerId) { return !!base() && !!MAPPED[partnerId] && uae(); };
+  var customer = function () {
+    var k = 'pulse-wallet-customer', v = store.get(k);
+    if (!v || !/^WALLET-[A-F0-9]{6}$/.test(v)) { v = 'WALLET-' + ('000000' + Math.floor(Math.random() * 0xFFFFFF).toString(16)).slice(-6).toUpperCase(); store.set(k, v); }
+    return v;
+  };
+  var members = function () { try { return JSON.parse(store.get(MEMBERS_KEY) || '{}'); } catch (e) { return {}; } };
+  var memberOf = function (partnerId, account) {
+    var saved = members()[partnerId]; if (saved) return saved;
+    var digits = String(account || '').replace(/\D/g, '');
+    return partnerId.slice(0, 2).toUpperCase() + ('00000000' + (digits || '0')).slice(-8);   // a partner the wallet shows as already linked
+  };
+  var digitsOf = function (s) {
+    return parseInt(String(s || '').replace(/[٠-٩]/g, function (d) { return d.charCodeAt(0) - 0x0660; })
+      .replace(/[۰-۹]/g, function (d) { return d.charCodeAt(0) - 0x06F0; }).replace(/\D/g, ''), 10) || 0;
+  };
+
+  function api(method, path, body) {
+    return fetch(base() + '/api/demo/v1' + path, {
+      method: method, cache: 'no-store',
+      headers: body ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) { var e = new Error((j && j.error) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+        return j;
+      });
+    });
+  }
+  var R = PS.redemption = {
+    create: function (o) { return api('POST', '/redemption_orders', { redemption_order: o }); },
+    get: function (id) { return api('GET', '/redemption_orders/' + id); },
+    list: function (customerRef) { return api('GET', '/redemption_orders' + (customerRef ? '?customer_ref=' + encodeURIComponent(customerRef) : '')); },
+    validate: function (partnerKey, memberId) { return api('POST', '/cosmo/members/validate', { member: { partner_key: partnerKey, member_id: memberId } }); },
+    get api() { return base(); }
+  };
+
+  var toastEl = null, toastT = 0;
+  function toast(msg) {
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.setAttribute('role', 'status');
+      toastEl.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);max-width:340px;width:calc(100% - 32px);box-sizing:border-box;' +
+        'padding:12px 16px;border-radius:14px;background:#1F1F1F;color:#FFFFFF;font:500 13px/1.45 system-ui,-apple-system,sans-serif;' +
+        'box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:2147483647;opacity:0;transition:opacity .2s ease;pointer-events:none;text-align:center;';
+      document.body.appendChild(toastEl);
+    }
+    toastEl.textContent = msg; toastEl.style.opacity = '1';
+    clearTimeout(toastT); toastT = setTimeout(function () { toastEl.style.opacity = '0'; }, 6000);
+  }
+  var unavailable = function (e) { return !e.status || e.status === 404 || e.status >= 500; };
+
+  var lastRef = '';
+  function showReference(comp) {   // the done screen has a fixed sample reference; show the order's own
+    if (!lastRef || !comp.state || !comp.state.xfDone) return;
+    requestAnimationFrame(function () {
+      var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: function (n) { return n.nodeValue.indexOf('LN-TX-50912') >= 0 ? 1 : 3; } });
+      for (var n = w.nextNode(); n; n = w.nextNode()) n.nodeValue = n.nodeValue.replace('LN-TX-50912', lastRef);
+    });
+  }
+  var shortRef = function (o) { return String(o.reference_number || '').split('-').slice(0, 3).join('-'); };
+
+  function refund(comp, aed, keys, msg) {
+    comp.setState(function (st) {
+      return { redeemed: Math.max(0, (st.redeemed || 0) - aed), history: (st.history || []).filter(function (h) { return keys.indexOf(h.key) < 0; }) };
+    });
+    if (msg) toast(msg);
+  }
+  function watch(comp, id, aed, keys, partner, tries) {
+    setTimeout(function () {
+      R.get(id).then(function (j) {
+        var o = j.order || {};
+        if (o.status === 'failed') {
+          var why = o.error_message && PARTNER_SAYS.indexOf(o.error_code) >= 0 ? ': ' + o.error_message : '';
+          refund(comp, aed, keys, (partner ? partner.name : 'The partner') + ' did not accept the transfer' + why + '. Your points are back.');
+        } else if (o.status === 'completed') {
+          comp.__psRedeemOrders[o.id] = o;
+        } else if ((tries || 0) < POLL_MAX) watch(comp, id, aed, keys, partner, (tries || 0) + 1);
+      }).catch(function () { if ((tries || 0) < POLL_MAX) watch(comp, id, aed, keys, partner, (tries || 0) + 1); });
+    }, POLL_MS);
+  }
+
+  function historyRow(o) {
+    var p = MAPPED[o.partner_key] || {}, d = new Date(o.created_at), today = new Date().toDateString() === d.toDateString();
+    return { key: 'ps' + o.id, brand: p.name || o.partner_name || o.partner_key, logo: p.logo, initial: (p.name || o.partner_key).charAt(0).toUpperCase(),
+      logoBg: p.bg || '#FFFFFF', logoFg: p.fg || '#111111', kind: 'transfer',
+      date: today ? 'Today' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      detail: (+o.destination_points).toLocaleString('en-US') + ' ' + (p.unit || 'points'), aed: o.debit_points / PTS, psOrder: o.id };
+  }
+  function restore(comp) {   // the wallet keeps no state across reloads; the customer's orders give back the balance and history
+    if (comp.__psRestored || document.readyState !== 'complete') return;   // a render before the wallet's last string scripts load locks in missing copy
+    comp.__psRestored = 1;
+    R.list(customer()).then(function (j) {
+      var held = (j.orders || []).filter(function (o) { return o.status !== 'failed' && !comp.__psRedeemMine[o.id]; });
+      if (!held.length) return;
+      var aed = held.reduce(function (t, o) { return t + o.debit_points / PTS; }, 0);
+      comp.setState(function (st) {
+        return { redeemed: (st.redeemed || 0) + aed,
+          history: held.slice().reverse().map(historyRow).concat(st.history || []) };
+      });
+      held.forEach(function (o) {
+        if (o.status === 'pending' || o.status === 'submitting') watch(comp, o.id, o.debit_points / PTS, ['ps' + o.id], MAPPED[o.partner_key]);
+      });
+    }).catch(function (e) { console.warn('[PulseStore] redemption orders not loaded:', e.message); });
+  }
+
+  function hook(comp) {
+    if (!comp || comp.__psRedeem || typeof comp.renderVals !== 'function') return;
+    comp.__psRedeem = 1; comp.__psRedeemOrders = {}; comp.__psRedeemMine = {};
+    var rv = comp.renderVals, busy = false, linking = false;
+    comp.renderVals = function () {
+      var v = rv.apply(this, arguments), s = this.state || {}, self = this;
+      if (!base()) return v;
+      restore(self);
+      showReference(self);
+      if (v && on(s.xfPartner)) {
+        var confirm0 = v.confirmTransfer, link0 = v.linkPartner, xf = v.xf || {};
+        v.confirmTransfer = function () {
+          if (busy) return;
+          var partnerId = s.xfPartner, aed = Math.min(s.xfAmount || 100, Math.max(0, BALANCE_AED - (s.redeemed || 0)));
+          var order = { customer_ref: customer(), partner_key: partnerId, destination_points: digitsOf(v.xfGetNum),
+            debit_points: Math.round(aed * PTS), member_id: memberOf(partnerId, xf.account) };
+          if (!order.destination_points || !order.debit_points) return confirm0.apply(this, arguments);
+          busy = true;
+          var t0 = Date.now(), r = confirm0.apply(this, arguments);
+          var mine = function () { return (self.state.history || []).filter(function (h) { return h.kind === 'transfer' && +String(h.key).slice(1) >= t0; }).map(function (h) { return h.key; }); };
+          R.create(order).then(function (j) {
+            var o = j.order; self.__psRedeemMine[o.id] = 1; lastRef = shortRef(o); showReference(self);
+            watch(self, o.id, aed, mine(), MAPPED[partnerId]);
+          }).catch(function (e) {
+            refund(self, aed, mine(), unavailable(e) ? 'Redemption is unavailable right now. Your points are back.' : e.message + '. Your points are back.');
+          }).then(function () { busy = false; });
+          return r;
+        };
+        v.linkPartner = function () {
+          var id = String(s.xfMember || '').trim(), partnerId = s.xfPartner, args = arguments, that = this;
+          if (id.length < 6 || linking) return link0.apply(this, args);
+          linking = true;
+          R.validate(partnerId, id).then(function (j) {
+            if (!j.valid) { toast((MAPPED[partnerId] || {}).name + ' could not find membership ' + id + '.'); return; }
+            var m = members(); m[partnerId] = id; store.set(MEMBERS_KEY, JSON.stringify(m));
+            link0.apply(that, args);
+          }).catch(function (e) {
+            if (e.status === 404) link0.apply(that, args);   // demo switched off in Pulse: link as before
+            else toast(unavailable(e) ? 'Membership check is unavailable right now. Try again in a moment.' : e.message + '.');
+          }).then(function () { linking = false; });
+        };
+      }
+      return v;
+    };
+  }
+
+  var apply0 = window.__PS_APPLY;
+  window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
+    var r = apply0 ? apply0.apply(this, arguments) : undefined;
+    try { hook(comp); } catch (e) { console.warn('[PulseStore] redemption hooks not set:', e.message); }
+    return r;
+  };
+})();
+
 </script>
 </body>
 </html>
