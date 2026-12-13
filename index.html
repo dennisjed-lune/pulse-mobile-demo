@@ -714,7 +714,15 @@ document.addEventListener('DOMContentLoaded', async function() {
     }
     if (comp && !comp.__psAct && typeof comp.activate === 'function') {   // Activate and Turn off go to the store, so LuneHub counts them (005)
       comp.__psAct = 1;
-      var cust = function () { var k = 'pulse-wallet-customer', v = localStorage.getItem(k); if (!v) { v = 'WALLET-' + Math.random().toString(16).slice(2, 8).toUpperCase(); localStorage.setItem(k, v); } return v; };
+      var cust = function () {   // the same id the redemption script uses: WALLET- + 16 hex, replacing an older 6-hex one
+        var k = 'pulse-wallet-customer', v = localStorage.getItem(k);
+        if (!/^WALLET-[A-F0-9]{16}$/.test(v || '')) {
+          var bytes = new Uint8Array(8); crypto.getRandomValues(bytes);
+          v = 'WALLET-' + Array.prototype.map.call(bytes, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('').toUpperCase();
+          localStorage.setItem(k, v);
+        }
+        return v;
+      };
       var send = function (id, on) {
         var x = OFFERS.filter(function (y) { return y.id === id; })[0];
         if (!x || !x.ps || !PS.state || !PS.state.offerById[x.ps] || PS.state.offerById[x.ps].kind !== 'clo') return;
