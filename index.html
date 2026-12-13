@@ -788,7 +788,11 @@ document.addEventListener('DOMContentLoaded', async function() {
   var on = function (partnerId) { return !!base() && !!MAPPED[partnerId] && uae(); };
   var customer = function () {
     var k = 'pulse-wallet-customer', v = store.get(k);
-    if (!v || !/^WALLET-[A-F0-9]{6}$/.test(v)) { v = 'WALLET-' + ('000000' + Math.floor(Math.random() * 0xFFFFFF).toString(16)).slice(-6).toUpperCase(); store.set(k, v); }
+    if (!v || !/^WALLET-[A-F0-9]{16}$/.test(v)) {
+      var bytes = new Uint8Array(8); crypto.getRandomValues(bytes);
+      v = 'WALLET-' + Array.prototype.map.call(bytes, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('').toUpperCase();
+      store.set(k, v);
+    }
     return v;
   };
   var members = function () { try { return JSON.parse(store.get(MEMBERS_KEY) || '{}'); } catch (e) { return {}; } };
