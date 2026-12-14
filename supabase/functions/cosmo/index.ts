@@ -267,12 +267,15 @@ async function createOrder(input: Record<string, any>): Promise<[Order, number]>
   const expected = Math.round(partner.rate * debit);
   if (Math.abs(dest - expected) > 1) throw new HttpError(422, `${debit} points convert to ${expected} ${partner.name} points, not ${dest}`);
 
+  const bankName = String(input.bank_name ?? "").trim() || "Nova Bank";
+  if (bankName.length > 64) throw new HttpError(422, "bank_name is too long");
+
   const idem = input.idempotency_key == null ? null : String(input.idempotency_key);
   if (idem && idem.length > 64) throw new HttpError(422, "idempotency_key is too long");
 
   const { data, error } = await db.rpc("pulse_redemption_create", {
     p: {
-      customer_ref: customerRef, idempotency_key: idem, partner_key: input.partner_key, cosmo_program_id: partner.program,
+      customer_ref: customerRef, idempotency_key: idem, bank_name: bankName, partner_key: input.partner_key, cosmo_program_id: partner.program,
       member_id: memberId, debit_points: debit, destination_points: dest,
     },
   });
