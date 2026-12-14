@@ -451,6 +451,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     /* The bank moves its own start date of an accepted offer. Today = go live now. */
     /* Programmes (006): Pulse Admin sends the whole programme record, tiers included. LuneHub and the wallet read state.programmes. */
     saveProgramme: function (p, by) { return after(rpc('pulse_programme_save', { p_id: p.id, p_data: p, p_by: by || null })); },
+    /* Gamification rules (016): Pulse Admin saves and offers a rule; LuneHub selects, declines or stops it. */
+    saveGameRule: function (d, by) { return after(rpc('pulse_game_rule_save', { p_id: d.id || null, p_data: d, p_by: by || null })); },
+    gameRuleStatus: function (id, st, by) { return after(rpc('pulse_game_rule_status', { p_id: id, p_status: st, p_by: by || null })); },
     programmesOf: function (bank) { return ((state && state.programmes) || []).filter(function (p) { return !bank || p.bank === bank; }); },
     bankStart: function (offerId, bank, from, by) { return after(rpc('pulse_bank_start', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_from: from, p_by: by || null })); },
     activate: function (offerId, bank, customer, on) { return after(rpc('pulse_activate', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_customer: customer, p_on: !!on })); },
