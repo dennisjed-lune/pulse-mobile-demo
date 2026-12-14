@@ -17,7 +17,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 
 const COSMO_BASE_URL = "https://api.sandbox.cosmopoints.com";
-const START_POINTS = 48350;
+const START_POINTS = 12000;   // every wallet customer starts with 12,000 points (demo review, 14 Dec 2026)
 const RECENT_LIMIT = 100;
 const INTERACTIVE_TIMEOUT_MS = 8_000;
 const TIMEOUT_MS = 30_000;
@@ -261,7 +261,7 @@ function serialize(o: Order): Order {
   };
 }
 
-// 48,350 demo points + points from mock purchases - points held by orders that did not fail.
+// 12,000 demo points + points from settled purchases and rewards - points held by orders that did not fail.
 async function balanceFor(customerRef: string): Promise<number> {
   const [held, earned, bonus] = await Promise.all([
     db.from("pulse_redemptions").select("debit_points").eq("customer_ref", customerRef).neq("status", "failed"),
