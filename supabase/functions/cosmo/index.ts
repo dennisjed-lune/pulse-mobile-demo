@@ -5,8 +5,9 @@
 //   GET  /api/demo/v1/redemption_orders[?customer_ref] list orders (all of them without customer_ref)
 //   GET  /api/demo/v1/redemption_orders/:id           one order; a stalled or unconfirmed one is re-checked first
 //   POST /api/demo/v1/cosmo/members/validate          check a partner membership number with Cosmo
-//   POST /api/demo/v1/earnings                        mock purchase after an offer is activated: credits points (TECH-10898)
-//   GET  /api/demo/v1/earnings[?customer_ref]         list mock purchases (all of them without customer_ref)
+//   POST /api/demo/v1/earnings                        Shop now in the wallet: an In progress purchase, no points yet (TECH-10898)
+//   POST /api/demo/v1/earnings/settle                 the bank's transaction upload (LuneHub, demo): settles it, 1 point per AED
+//   GET  /api/demo/v1/earnings[?customer_ref]         list purchases (all of them without customer_ref)
 // Orders live in public.pulse_redemptions, mock purchases in public.pulse_earnings (see supabase/migrations).
 
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
@@ -263,8 +264,27 @@ async function createEarning(input: Record<string, any>): Promise<[Order, number
     p: { customer_ref: customerRef, offer_id: offerId, bank_name: bankName },
   });
   if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
-  if (!data.replayed) console.info("Mock purchase credited", data.earning.reference, data.earning.offer_id, data.earning.points);
+  if (!data.replayed) console.info("Purchase in progress after Shop now", data.earning.reference, data.earning.offer_id);
   return [data.earning, data.replayed ? 200 : 201];
+}
+
+// The bank's transaction upload (LuneHub, demo): settles the open purchase for the offer, or records a settled one.
+async function settleEarning(input: Record<string, any>): Promise<[Order, boolean]> {
+  const customerRef = String(input.customer_ref ?? "").trim().toUpperCase();
+  if (!CUSTOMER_REF.test(customerRef)) throw new HttpError(422, "customer_ref must be a wallet id, WALLET- followed by 16 hex characters");
+  const offerId = String(input.offer_id ?? "").trim();
+  if (!offerId || offerId.length > 64) throw new HttpError(422, "offer_id is required");
+  const spend = Number(input.spend_aed);
+  if (!Number.isInteger(spend) || spend < 1 || spend > 100000) throw new HttpError(422, "spend_aed must be a whole number of AED between 1 and 100,000");
+  const bankName = String(input.bank_name ?? "").trim();
+  if (bankName.length > 64) throw new HttpError(422, "bank_name is too long");
+
+  const { data, error } = await db.rpc("pulse_earning_settle", {
+    p: { customer_ref: customerRef, offer_id: offerId, spend_aed: String(spend), bank_name: bankName },
+  });
+  if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
+  console.info("Bank transaction settled", data.earning.reference, data.earning.offer_id, data.earning.spend_aed, data.clicked ? "after Shop now" : "no click");
+  return [data.earning, data.clicked];
 }
 
 function customerRefParam(url: URL): string | null {
@@ -378,6 +398,10 @@ async function route(req: Request): Promise<[unknown, number]> {
   if (req.method === "POST" && path === "/earnings") {
     const [earning, status] = await createEarning(body.earning ?? {});
     return [{ earning, replayed: status === 200, balance_points: await balanceFor(earning.customer_ref) }, status];
+  }
+  if (req.method === "POST" && path === "/earnings/settle") {
+    const [earning, clicked] = await settleEarning(body.earning ?? {});
+    return [{ earning, clicked, balance_points: await balanceFor(earning.customer_ref) }, 200];
   }
   if (req.method === "GET" && path === "/earnings") {
     const ref = customerRefParam(url);
