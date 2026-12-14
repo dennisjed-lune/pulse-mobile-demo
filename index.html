@@ -1180,6 +1180,39 @@ document.addEventListener('DOMContentLoaded', async function() {
     };
   }
 
+  /* A reload keeps where the presenter was (TECH-10898): the screen, the open offer or partner, the redeem and statement
+     tabs, partners linked and whether the customer has joined. Saved per browser tab (sessionStorage), tied to the bank
+     picked on the setup screen, so choosing another bank starts clean. Balances and history come back from the store as before.
+     Done screens are not kept: their reference lives only in memory. */
+  var UI_KEY = 'pulse-wallet-ui-v1';
+  var UI_FIELDS = ['joined', 'screen', 'back', 'detail', 'cat', 'query', 'stmt', 'prog', 'redeemTab', 'cashTo', 'xfPartner', 'xfAmount', 'gcId', 'gcDenom', 'linked', 'unit', 'currency', 'lang'];
+  var uiSetup = function () { try { return localStorage.getItem('lune-oa-bank-v1') || ''; } catch (e) { return ''; } };
+  function uiSave(comp) {
+    if (comp.__psUiT) return;
+    comp.__psUiT = setTimeout(function () {
+      comp.__psUiT = 0;
+      var st = comp.state || {}, snap = { setup: uiSetup(), at: Date.now(), state: {} };
+      UI_FIELDS.forEach(function (k) { if (st[k] !== undefined) snap.state[k] = st[k]; });
+      try { sessionStorage.setItem(UI_KEY, JSON.stringify(snap)); } catch (e) {}
+    }, 300);
+  }
+  function uiKeep(comp, OFFERS) {
+    if (!comp || typeof comp.setState !== 'function') return;
+    if (!comp.__psUiHook) {   // save after every change
+      comp.__psUiHook = 1;
+      var set0 = comp.setState;
+      comp.setState = function () { var r = set0.apply(this, arguments); uiSave(this); return r; };
+    }
+    if (comp.__psUiDone || !OFFERS || !OFFERS.__psSig) return;   // restore once, after the store's offers are in
+    comp.__psUiDone = 1;
+    var snap = null; try { snap = JSON.parse(sessionStorage.getItem(UI_KEY) || 'null'); } catch (e) {}
+    if (!snap || !snap.state || snap.setup !== uiSetup()) return;
+    var st = Object.assign({}, snap.state), ids = {};
+    Array.prototype.forEach.call(OFFERS, function (x) { ids[x.id] = 1; });
+    if (st.detail && !ids[st.detail]) { st.detail = null; if (st.screen === 'detail') st.screen = st.back || 'offers'; }
+    setTimeout(function () { try { comp.setState(st); } catch (e) { console.warn('[PulseStore] wallet screen not restored:', e.message); } }, 0);
+  }
+
   var apply0 = window.__PS_APPLY, copyBy = Date.now() + 5000, copyWait = 0;
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
     if (window.UI4 && !window.UI_FIX && Date.now() < copyBy) {   // the wallet merges its copy once, on the first render after UI4: hold that render until UI_FIX is in, or strings go missing for good
@@ -1193,6 +1226,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     var r = apply0 ? apply0.apply(this, arguments) : undefined;
     try { hook(comp); } catch (e) { console.warn('[PulseStore] redemption hooks not set:', e.message); }
     try { hookEarn(comp); } catch (e) { console.warn('[PulseStore] earning hooks not set:', e.message); }
+    try { uiKeep(comp, OFFERS); } catch (e) { console.warn('[PulseStore] wallet screen not kept:', e.message); }
     return r;
   };
 })();
