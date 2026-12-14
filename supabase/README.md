@@ -11,6 +11,6 @@ github.io, so the wallet, Pulse Admin and LuneHub call this function, and it cal
 Deploy:
 
 ```sh
-supabase db query --remote=ycdtuebjuczbgizlergv -f supabase/migrations/20261214060000_pulse_redemptions.sql   # once
+for f in supabase/migrations/*.sql; do supabase db query --remote=ycdtuebjuczbgizlergv -f "$f"; done   # once per new file, in order
 supabase functions deploy cosmo --project-ref ycdtuebjuczbgizlergv --no-verify-jwt
 ```

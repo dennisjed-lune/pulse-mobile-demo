@@ -945,7 +945,8 @@ document.addEventListener('DOMContentLoaded', async function() {
           if (busy) return;
           var partnerId = s.xfPartner, aed = Math.min(s.xfAmount || 100, Math.max(0, BALANCE_AED - (s.redeemed || 0)));
           var order = { customer_ref: customer(), partner_key: partnerId, destination_points: digitsOf(v.xfGetNum),
-            debit_points: Math.round(aed * PTS), member_id: memberOf(partnerId, xf.account), idempotency_key: randomHex(16) };
+            debit_points: Math.round(aed * PTS), member_id: memberOf(partnerId, xf.account), idempotency_key: randomHex(16),
+            bank_name: (window.BANK && window.BANK.en) || 'Nova Bank' };
           if (!order.destination_points || !order.debit_points) return confirm0.apply(this, arguments);
           busy = true;
           var t0 = Date.now(), r = confirm0.apply(this, arguments);
