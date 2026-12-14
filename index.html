@@ -1277,14 +1277,15 @@ document.addEventListener('DOMContentLoaded', async function() {
       if (!v || !R || !uae()) return v;
       var pts = function (n) { return '+' + (+n).toLocaleString('en-US') + ' pts'; };
       var home = function () { self.setState({ screen: 'offers', cat: null, query: '' }); };
-      var missions = R.filter(function (r) { return r.type !== 'Streak'; });   // missions and badges: the profile's Challenges card (this layout shows no badge grid)
+      var streaks = R.filter(function (r) { return r.type === 'Streak'; });
+      var st = streaks[0];   // the first streak fills the weekly card; any other streak is a row under it
+      var missions = R.filter(function (r) { return r.type !== 'Streak' || r !== st; });   // missions, badges and further streaks: the profile's Challenges card (this layout shows no badge grid)
       v.challenges = missions.map(function (r, i) {
-        return { key: 'g-' + r.id, title: r.type === 'Badge' ? (r.badge || r.name) + ' · badge' : r.name, sub: r.completed ? '✓ ' + r.reward : r.crit, onPick: home, reward: pts(r.points),
-          progress: !r.tracked ? 'Tracked by the bank' : r.meas === 'Total spend (AED)' ? 'AED ' + (+r.done).toLocaleString('en-US') + ' of ' + (+r.target).toLocaleString('en-US') : r.done + ' of ' + r.target,
+        return { key: 'g-' + r.id, title: r.type === 'Badge' ? (r.badge || r.name) + ' · badge' : r.type === 'Streak' ? r.name + ' · streak' : r.name, sub: r.completed ? '✓ ' + r.reward : r.crit, onPick: home, reward: pts(r.points),
+          progress: !r.tracked ? 'Tracked by the bank' : r.type === 'Streak' ? r.done + ' of ' + r.target + (r.per === 'Month' ? ' months' : ' weeks') : r.meas === 'Total spend (AED)' ? 'AED ' + (+r.done).toLocaleString('en-US') + ' of ' + (+r.target).toLocaleString('en-US') : r.done + ' of ' + r.target,
           pct: Math.max(4, Math.round(r.done / r.target * 100)) + '%', done: !!r.completed, open: !r.completed,
           sep: i < missions.length - 1 ? '1px solid var(--border-subtle)' : 'none' };
       });
-      var st = R.filter(function (r) { return r.type === 'Streak'; })[0];
       if (st) {
         v.streakWeeks = st.done;
         v.streakNote = st.completed ? '✓ ' + pts(st.points) : pts(st.points) + ' at week ' + st.target;
