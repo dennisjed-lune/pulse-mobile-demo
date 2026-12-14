@@ -1092,11 +1092,12 @@ document.addEventListener('DOMContentLoaded', async function() {
     };
   }
 
-  /* Mock point earning (TECH-10898). Activating an offer (+ on a card offer, or Shop on an affiliate or promo offer) assumes
-     the customer then bought something there. The cosmo function picks the spend (AED 100 to 500, or the offer's minimum)
-     and credits the offer's rate in points straight away, once per offer. The balance goes up (the wallet's balance is
-     BALANCE - redeemed, so earned points lower "redeemed"), a toast says what was earned, and the purchase joins the
-     statement. Redemption can spend the earned points. On reload the customer's purchases come back with the orders. */
+  /* Point earning follows the bank (TECH-10898, demo meeting 14 Dec 2026). Shop now on an offer with a tracking link opens the
+     link and records an In progress purchase with no amount: it shows under In progress in the statement. The bank then uploads
+     the transaction (LuneHub, Transaction simulation page) with the amount spent. That settles it at 1 point per AED: the
+     wallet sees it on its next check (every 5 seconds), moves the row to Earned, adds the points to the balance (the wallet's
+     balance is BALANCE - redeemed, so earned points lower "redeemed") and says so in a toast. A card-linked offer has no link
+     to follow: its purchase appears only when the bank uploads it. On reload the customer's purchases come back with the orders. */
   var STMT = null;   // the wallet's statement, handed to REGION_APPLY on its first render
   (function () {
     var wrap = function (fn) { return typeof fn !== 'function' || fn.__psStmt ? fn : Object.assign(function (d) { if (d && d.STATEMENT) STMT = d.STATEMENT; return fn.apply(this, arguments); }, { __psStmt: 1 }); };
@@ -1106,45 +1107,60 @@ document.addEventListener('DOMContentLoaded', async function() {
   })();
   var bankName = function () { return (window.BANK && window.BANK.en) || 'Nova Bank'; };
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  function statementRow(e) {
+  function statementRow(e) {   // add or update the purchase's row: In progress until the bank settles it
     if (!STMT) return;
     var d = new Date(e.created_at), today = new Date().toDateString() === d.toDateString(), title = MONTHS[d.getMonth()];
     var g = STMT.filter(function (x) { return x.key === 'ps-earn-' + title; })[0];
     if (!g) { g = { key: 'ps-earn-' + title, title: title, rows: [] }; STMT.unshift(g); }
-    if (g.rows.some(function (r) { return r.key === e.reference; })) return;
     var w = (window.__PS_WOFFER && (e.wallet_id ? window.__PS_WOFFER(e.wallet_id) : window.__PS_WOFFER(e.offer_id, true))) || {};
-    g.rows.unshift({ key: e.reference, brand: e.brand_name, initial: w.initial || String(e.brand_name).charAt(0), logo: w.logo, logoBg: w.logoBg || '#FFFFFF', logoFg: w.logoFg || '#111111',
-      date: today ? 'Today' : d.getDate() + ' ' + title.slice(0, 3), spend: 'AED ' + e.spend_aed + ' spend', amount: 'AED ' + (e.points / PTS).toFixed(2).replace(/\.00$/, ''), pending: false });
+    var open = e.status === 'in_progress';
+    var fields = { brand: e.brand_name, initial: w.initial || String(e.brand_name).charAt(0), logo: w.logo, logoBg: w.logoBg || '#FFFFFF', logoFg: w.logoFg || '#111111',
+      date: today ? 'Today' : d.getDate() + ' ' + title.slice(0, 3),
+      spend: open ? 'Waiting for ' + (e.bank_name || bankName()) : 'AED ' + (+e.spend_aed).toLocaleString('en-US') + ' spend',
+      amount: 'AED ' + (open ? 0 : (e.points / PTS).toFixed(2).replace(/\.00$/, '')), pending: open, payable: open ? 'Tracked from Shop now' : '' };
+    var row = g.rows.filter(function (r) { return r.key === e.reference; })[0];
+    if (row) Object.assign(row, fields); else g.rows.unshift(Object.assign({ key: e.reference }, fields));
   }
-  function credit(comp, earnings) {
-    var fresh = earnings.filter(function (e) { return !comp.__psEarned[e.reference]; });
-    if (!fresh.length) return 0;
-    fresh.forEach(function (e) { comp.__psEarned[e.reference] = 1; statementRow(e); });
-    var aed = fresh.reduce(function (t, e) { return t + e.points / PTS; }, 0);
-    comp.setState(function (st) { return { redeemed: (st.redeemed || 0) - aed }; });
-    return aed;
+  function sync(comp, earnings, quiet) {   // earnings oldest first; quiet: no toasts (first load)
+    var aed = 0, said = null;
+    earnings.forEach(function (e) {
+      statementRow(e);
+      var had = comp.__psEarned[e.reference] || 0, now = e.status === 'settled' ? +e.points || 0 : 0;
+      if (now <= had) return;
+      comp.__psEarned[e.reference] = now; aed += (now - had) / PTS;
+      said = '+' + now.toLocaleString('en-US') + ' pts at ' + e.brand_name + '. ' + (e.bank_name || bankName()) + ' confirmed your AED ' +
+        (+e.spend_aed).toLocaleString('en-US') + ' purchase.';
+    });
+    comp.setState(function (st) { return { redeemed: (st.redeemed || 0) - aed }; });   // also redraws the statement
+    if (said && !quiet) toast(said);
   }
-  function earn(comp, walletId) {
+  function click(comp, walletId) {   // Shop now: the purchase is In progress until the bank uploads it
     var w = window.__PS_WOFFER && window.__PS_WOFFER(walletId);
     if (!w || !w.ps || !base() || !uae()) return;
     api('POST', '/earnings', { earning: { customer_ref: customer(), offer_id: w.ps, bank_name: bankName() } }).then(function (j) {
       var e = j.earning; e.wallet_id = walletId;
-      if (credit(comp, [e]) && !j.replayed) {
-        toast('+' + (+e.points).toLocaleString('en-US') + ' pts at ' + e.brand_name + ' for a demo purchase of AED ' + (+e.spend_aed).toLocaleString('en-US') + '.');
-      }
-    }).catch(function (err) { console.warn('[PulseStore] demo purchase not credited:', err.message); });
+      sync(comp, [e], true);
+      if (!j.replayed) toast('Tracking your ' + e.brand_name + ' purchase. Points show once ' + (e.bank_name || bankName()) + ' confirms it.');
+    }).catch(function (err) { console.warn('[PulseStore] purchase not tracked:', err.message); });
+  }
+  function checkEarnings(comp, quiet) {
+    if (comp.__psChecking) return;
+    comp.__psChecking = 1;
+    api('GET', '/earnings?customer_ref=' + encodeURIComponent(customer())).then(function (j) { sync(comp, (j.earnings || []).slice().reverse(), quiet); })   // oldest first, so the newest ends on top
+      .catch(function (err) { console.warn('[PulseStore] purchases not loaded:', err.message); })
+      .then(function () { comp.__psChecking = 0; });
   }
   function restoreEarnings(comp) {
-    api('GET', '/earnings?customer_ref=' + encodeURIComponent(customer())).then(function (j) { credit(comp, (j.earnings || []).slice().reverse()); })   // oldest first, so the newest ends on top
-      .catch(function (err) { console.warn('[PulseStore] demo purchases not loaded:', err.message); });
+    checkEarnings(comp, true);
+    if (!comp.__psPoll) comp.__psPoll = setInterval(function () { if (!document.hidden) checkEarnings(comp, false); }, 5000);   // the bank's upload shows within 5 seconds
   }
   function hookEarn(comp) {
     if (!comp || comp.__psEarn || typeof comp.activate !== 'function' || !comp.__psAct) return;
     comp.__psEarn = 1; comp.__psEarned = comp.__psEarned || {};
     var a1 = comp.activate;
-    comp.activate = function (id) {
+    comp.activate = function (id) {   // only offers with a tracking link (Shop now); a card + waits for the bank's upload
       var was = ((this.state && this.state.active) || []).indexOf(id) >= 0, r = a1.apply(this, arguments);
-      if (!was) earn(this, id);
+      if (!was && window.__PS_LINK && window.__PS_LINK(id)) click(this, id);
       return r;
     };
   }
