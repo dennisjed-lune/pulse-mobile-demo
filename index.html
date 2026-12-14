@@ -1003,12 +1003,15 @@ document.addEventListener('DOMContentLoaded', async function() {
   function showReference(comp) {   // the done screen has a fixed sample reference; show the order's own
     if (!lastRef || !comp.state || !comp.state.xfDone) return;
     requestAnimationFrame(function () {
-      var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: function (n) { return n.nodeValue.indexOf('LN-TX-50912') >= 0 ? 1 : 3; } });
-      for (var n = w.nextNode(); n; n = w.nextNode()) {
-        n.nodeValue = n.nodeValue.replace('LN-TX-50912', lastRef);
+      // the sample reference, or an earlier order's reference still on screen from a transfer before this one
+      var OLD = /LN-TX-50912|LUNE-DEMO-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
+      var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: function (n) { var m = OLD.exec(n.nodeValue); return m && m[0] !== lastRef ? 1 : 3; } });
+      var hits = []; for (var n = w.nextNode(); n; n = w.nextNode()) hits.push(n);
+      hits.forEach(function (n) {
+        n.nodeValue = n.nodeValue.replace(OLD, lastRef);
         var pill = n.parentElement;   // the full reference is long: let the pill wrap as a rounded box, centred
         if (pill) { pill.style.borderRadius = '12px'; pill.style.textAlign = 'center'; pill.style.overflowWrap = 'anywhere'; pill.style.maxWidth = '100%'; }
-      }
+      });
     });
   }
   var fullRef = function (o) { return String(o.reference_number || ''); };   // full reference, as Cosmo, Admin and LuneHub show it
@@ -1079,7 +1082,7 @@ document.addEventListener('DOMContentLoaded', async function() {
             debit_points: Math.round(aed * PTS), member_id: memberOf(partnerId, xf.account), member_email: memberEmails()[partnerId] || undefined, idempotency_key: randomHex(16),
             bank_name: (window.BANK && window.BANK.en) || 'Nova Bank' };
           if (!order.destination_points || !order.debit_points) return confirm0.apply(this, arguments);
-          busy = true;
+          busy = true; lastRef = '';
           var t0 = Date.now(), r = confirm0.apply(this, arguments);
           var mine = function () { return (self.state.history || []).filter(function (h) { return h.kind === 'transfer' && +String(h.key).slice(1) >= t0; }).map(function (h) { return h.key; }); };
           R.create(order).then(function (j) {
