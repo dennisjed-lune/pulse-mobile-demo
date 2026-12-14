@@ -1,0 +1,2 @@
+[functions.cosmo]
+verify_jwt = false

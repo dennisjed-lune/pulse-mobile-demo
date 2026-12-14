@@ -760,17 +760,17 @@ document.addEventListener('DOMContentLoaded', async function() {
   };
 })();
 
-/* Wallet Redeem -> Airlines & hotels <- Pulse demo API (TECH-10874). Cosmo Points sandbox behind Pulse.
-   Confirm on a mapped partner creates a real order in Pulse; Pulse sends it to Cosmo and the wallet polls it.
+/* Wallet Redeem -> Airlines & hotels <- demo redemption API (TECH-10874, TECH-10886). Cosmo Points sandbox behind the cosmo Supabase Edge Function.
+   Confirm on a mapped partner creates a real order; the function sends it to Cosmo and the wallet polls it.
    A failed order gives the points back and says why. Link checks the membership with Cosmo first.
    On load the wallet's balance and history come back from the customer's orders.
    Partners that are not mapped, banks outside the UAE, ?offline and an empty demo API keep the wallet's own behaviour.
-   Pulse base URL: ?demoApi=https://... once (saved in this browser), ?demoApi= to clear, else DEMO_API below. */
+   API base URL: ?demoApi=https://... once (saved in this browser), ?demoApi= to clear, else DEMO_API below. */
 (function () {
   var PS = window.PulseStore;
   if (!PS || PS.offline) return;
-  var DEMO_API = 'https://pulse-dev.lunedata.io';
-  var API_KEY = 'pulse-demo-api', MEMBERS_KEY = 'pulse-wallet-members', POLL_MS = 2000, POLL_MAX = 120;
+  var DEMO_API = 'https://ycdtuebjuczbgizlergv.supabase.co/functions/v1/cosmo';   // Supabase Edge Function in front of the Cosmo Points sandbox (TECH-10886)
+  var API_KEY = 'pulse-demo-api-v2', MEMBERS_KEY = 'pulse-wallet-members', POLL_MS = 2000, POLL_MAX = 120;
   var MAPPED = {
     etihad:    { name: 'Etihad Guest', logo: 'ld:etihad.com', unit: 'Etihad Guest Miles', fg: '#FFFFFF', bg: '#B48A48' },
     airarabia: { name: 'Air Arabia Airewards', logo: 'ld:airarabia.com', unit: 'Airewards points', fg: '#E3153B', bg: '#FFFFFF' },
@@ -945,7 +945,7 @@ document.addEventListener('DOMContentLoaded', async function() {
             var m = members(); m[partnerId] = id; store.set(MEMBERS_KEY, JSON.stringify(m));
             link0.apply(that, args);
           }).catch(function (e) {
-            if (e.status === 404) link0.apply(that, args);   // demo switched off in Pulse: link as before
+            if (e.status === 404) link0.apply(that, args);   // demo switched off: link as before
             else toast(unavailable(e) ? 'Membership check is unavailable right now. Try again in a moment.' : e.message + '.');
           }).then(function () { linking = false; });
         };

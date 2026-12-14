@@ -1,0 +1,371 @@
+// Cosmo Points redemption for the Mastercard demo pages (TECH-10886).
+// The pages cannot call Cosmo's sandbox from the browser (no CORS), so this function sits in between and
+// holds the sandbox credentials. It serves the same API the pages used against Pulse:
+//   POST /api/demo/v1/redemption_orders               create an order, then send it to Cosmo in the background
+//   GET  /api/demo/v1/redemption_orders[?customer_ref] list orders (all of them without customer_ref)
+//   GET  /api/demo/v1/redemption_orders/:id           one order; a stalled or unconfirmed one is re-checked first
+//   POST /api/demo/v1/cosmo/members/validate          check a partner membership number with Cosmo
+// Orders live in public.pulse_redemptions (see supabase/migrations).
+
+import { createClient } from "npm:@supabase/supabase-js@2.49.4";
+
+const COSMO_BASE_URL = "https://api.sandbox.cosmopoints.com";
+const START_POINTS = 48350;
+const RECENT_LIMIT = 100;
+const INTERACTIVE_TIMEOUT_MS = 8_000;
+const TIMEOUT_MS = 30_000;
+const RECHECK_AFTER_MS = 20_000;
+const MAX_ATTEMPTS = 5;
+const RESEND_SAFE_STATUSES = [401, 429, 502, 504];
+const CUSTOMER_REF = /^WALLET-[A-F0-9]{16}$/;
+const ALLOWED_ORIGINS = [/^https:\/\/dennisjed-lune\.github\.io$/, /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
+
+type Partner = { name: string; program: string; rate: number };
+const PARTNERS: Record<string, Partner> = {
+  etihad: { name: "Etihad Guest", program: "TEST_AIRLINE", rate: 0.5 },
+  airarabia: { name: "Air Arabia Airewards", program: "TEST_AIRLINE", rate: 0.6 },
+  qatar: { name: "Qatar Airways Privilege Club", program: "TEST_AIRLINE", rate: 0.4 },
+  turkish: { name: "Turkish Airlines Miles&Smiles", program: "TEST_AIRLINE", rate: 0.5 },
+  flynas: { name: "flynas nasmiles", program: "TEST_AIRLINE", rate: 0.8 },
+  accor: { name: "Accor ALL", program: "TEST_HOTEL", rate: 0.25 },
+  ihg: { name: "IHG One Rewards", program: "TEST_HOTEL", rate: 1.5 },
+};
+const PARTNER_CODE = "TEST_PARTNERCODE";
+
+const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+  auth: { persistSession: false },
+});
+
+type Order = Record<string, any>;
+type Outcome = {
+  state: "completed" | "failed" | "unknown" | "not_found";
+  transactionId?: string;
+  totalPoints?: number;
+  errorCode?: string;
+  errorMessage?: string;
+};
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+// ---------- Cosmo client ----------
+
+let token: { value: string; expiresAt: number } | null = null;
+
+async function cosmoFetch(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  return await fetch(COSMO_BASE_URL + path, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+}
+
+async function accessToken(): Promise<string> {
+  if (token && token.expiresAt > Date.now()) return token.value;
+
+  const form = new URLSearchParams({
+    client_id: Deno.env.get("COSMO_CLIENT_ID") ?? "",
+    client_secret: Deno.env.get("COSMO_CLIENT_SECRET") ?? "",
+    grant_type: "client_credentials",
+  });
+  const res = await cosmoFetch("/oauth2/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  }, INTERACTIVE_TIMEOUT_MS);
+  const body = await json(res);
+  if (res.status !== 200 || !body.access_token) throw new Error(`Cosmo token request failed with HTTP ${res.status}`);
+
+  const ttl = (Number(body.expires_in) || 600) - 60;
+  token = { value: body.access_token, expiresAt: Date.now() + ttl * 1000 };
+  return token.value;
+}
+
+async function cosmo(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<Response> {
+  const send = async () =>
+    await cosmoFetch(path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${await accessToken()}`,
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    }, timeoutMs);
+
+  const res = await send();
+  if (res.status !== 401) return res;
+  token = null;
+  return await send();
+}
+
+async function json(res: Response): Promise<Record<string, any>> {
+  try {
+    const parsed = await res.json();
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function issuePoints(order: Order): Promise<Outcome> {
+  try {
+    const res = await cosmo("POST", "/v1/transactions", {
+      programId: order.cosmo_program_id,
+      basePoints: order.destination_points,
+      destinationAccount: { destinationUserId: order.member_id },
+      referenceNumber: order.reference_number,
+      partnerCode: PARTNER_CODE,
+      description: `${order.bank_name} points redemption`,
+    });
+    const body = await json(res);
+    const code = body.errorCode || `HTTP_${res.status}`;
+
+    if (res.status === 200 || res.status === 201) {
+      return { state: "completed", transactionId: body.id, totalPoints: toInt(body.totalPoints) };
+    }
+    if (RESEND_SAFE_STATUSES.includes(res.status) || (res.status === 409 && body.errorCode !== "TRANSACTION_FAILED")) {
+      return { state: "unknown", errorCode: code, errorMessage: body.message || `Cosmo answered HTTP ${res.status}` };
+    }
+    return {
+      state: "failed",
+      errorCode: code,
+      errorMessage: body.data?.partnerError || body.message || `Cosmo answered HTTP ${res.status}`,
+    };
+  } catch (e) {
+    return unknownOutcome(e);
+  }
+}
+
+async function lookup(referenceNumber: string): Promise<Outcome> {
+  try {
+    const res = await cosmo("GET", `/v1/transactions/${encodeURIComponent(referenceNumber)}`);
+    if (res.status === 404) return { state: "not_found" };
+    if (res.status !== 200) return { state: "unknown", errorCode: `HTTP_${res.status}`, errorMessage: `Cosmo answered HTTP ${res.status}` };
+
+    const body = await json(res);
+    if (body.status === "COMPLETED") {
+      const total = (body.pointTransactions ?? []).reduce((t: number, pt: any) => t + (toInt(pt.destinationNumberOfPoints) ?? 0), 0);
+      return { state: "completed", transactionId: body.id, totalPoints: total };
+    }
+    if (body.status === "FAILED") {
+      return { state: "failed", transactionId: body.id, errorCode: "TRANSACTION_FAILED", errorMessage: "Cosmo recorded the transaction as failed" };
+    }
+    return { state: "unknown", transactionId: body.id, errorCode: "UNEXPECTED_STATUS", errorMessage: `Cosmo returned transaction status ${JSON.stringify(body.status)}` };
+  } catch (e) {
+    return unknownOutcome(e);
+  }
+}
+
+function unknownOutcome(e: unknown): Outcome {
+  const err = e as Error;
+  console.warn("Cosmo request ended without a definitive answer", err?.name, err?.message);
+  return { state: "unknown", errorCode: (err?.name || "ERROR").toUpperCase(), errorMessage: err?.message || String(e) };
+}
+
+const toInt = (v: unknown) => (v == null || v === "" ? undefined : Math.trunc(Number(v)));
+
+// ---------- Orders ----------
+
+async function update(order: Order, fields: Order): Promise<Order> {
+  const { data, error } = await db.from("pulse_redemptions")
+    .update({ ...fields, updated_at: new Date().toISOString() })
+    .eq("id", order.id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+const settled = (o: Order) => o.status === "completed" || o.status === "failed";
+
+async function apply(order: Order, outcome: Outcome, notFound: "resend" | "fail"): Promise<Order> {
+  console.info("Cosmo answered", order.reference_number, outcome.state, outcome.errorCode ?? "");
+  const now = new Date().toISOString();
+  switch (outcome.state) {
+    case "completed":
+      return await update(order, {
+        status: "completed", cosmo_transaction_id: outcome.transactionId, cosmo_total_points: outcome.totalPoints,
+        error_code: null, error_message: null, finished_at: now,
+      });
+    case "failed":
+      return await update(order, { status: "failed", error_code: outcome.errorCode, error_message: outcome.errorMessage, finished_at: now });
+    case "not_found":
+      return notFound === "resend"
+        ? await submit(order)
+        : await update(order, { status: "failed", error_code: "NOT_RECEIVED", error_message: "Cosmo has no transaction with this reference, so no points were issued", finished_at: now });
+    default:
+      return await update(order, { status: "unknown", error_code: outcome.errorCode, error_message: outcome.errorMessage });
+  }
+}
+
+// Sends the order to Cosmo. Safe to repeat: Cosmo de-duplicates on referenceNumber.
+async function submit(order: Order): Promise<Order> {
+  if (settled(order)) return order;
+  if (order.attempts >= MAX_ATTEMPTS) return await reconcile(order, "fail");
+
+  const sending = await update(order, {
+    status: "submitting", attempts: order.attempts + 1, submitted_at: order.submitted_at ?? new Date().toISOString(),
+  });
+  return await apply(sending, await issuePoints(sending), "fail");
+}
+
+async function reconcile(order: Order, notFound: "resend" | "fail"): Promise<Order> {
+  if (settled(order)) return order;
+  return await apply(order, await lookup(order.reference_number), notFound);
+}
+
+// The background send may have been cut off, or Cosmo may not have answered. Check again once the order has sat for a while.
+async function recheckIfStale(order: Order): Promise<Order> {
+  if (settled(order) || Date.now() - Date.parse(order.updated_at) < RECHECK_AFTER_MS) return order;
+  try {
+    return order.status === "pending" ? await submit(order) : await reconcile(order, order.attempts >= MAX_ATTEMPTS ? "fail" : "resend");
+  } catch (e) {
+    console.error("Recheck failed", order.reference_number, (e as Error).message);
+    return order;
+  }
+}
+
+function serialize(o: Order): Order {
+  const member = String(o.member_id ?? "");
+  const shown = Math.min(4, Math.floor(member.length / 2));
+  return {
+    id: o.id, reference_number: o.reference_number, customer_ref: o.customer_ref, bank_name: o.bank_name,
+    supplier: o.supplier, partner_key: o.partner_key, partner_name: PARTNERS[o.partner_key]?.name ?? null,
+    cosmo_program_id: o.cosmo_program_id, destination_points: o.destination_points, debit_points: o.debit_points,
+    debit_value_subunits: o.debit_value_subunits, currency_code: o.currency_code, status: o.status,
+    cosmo_transaction_id: o.cosmo_transaction_id, cosmo_total_points: o.cosmo_total_points,
+    error_code: o.error_code, error_message: o.error_message, attempts: o.attempts,
+    member_id: "•".repeat(member.length - shown) + member.slice(member.length - shown),
+    submitted_at: o.submitted_at, finished_at: o.finished_at, created_at: o.created_at,
+  };
+}
+
+async function balanceFor(customerRef: string): Promise<number> {
+  const { data, error } = await db.from("pulse_redemptions").select("debit_points")
+    .eq("customer_ref", customerRef).neq("status", "failed");
+  if (error) throw error;
+  return START_POINTS - data.reduce((t, r) => t + r.debit_points, 0);
+}
+
+function customerRefParam(url: URL): string | null {
+  const ref = url.searchParams.get("customer_ref");
+  if (!ref) return null;
+  if (!CUSTOMER_REF.test(ref)) throw new HttpError(422, "customer_ref must be a wallet id, WALLET- followed by 16 hex characters");
+  return ref;
+}
+
+async function createOrder(input: Record<string, any>): Promise<[Order, number]> {
+  const partner = PARTNERS[String(input.partner_key)];
+  if (!partner) throw new HttpError(422, `Partner ${JSON.stringify(input.partner_key)} is not available for redemption`);
+
+  const customerRef = String(input.customer_ref ?? "");
+  const memberId = String(input.member_id ?? "").trim();
+  const debit = Number(input.debit_points);
+  const dest = Number(input.destination_points);
+  if (!CUSTOMER_REF.test(customerRef)) throw new HttpError(422, "customer_ref must be a wallet id, WALLET- followed by 16 hex characters");
+  if (!memberId || memberId.length > 64) throw new HttpError(422, "member_id must be 1 to 64 characters");
+  if (!Number.isInteger(debit) || debit <= 0) throw new HttpError(422, "debit_points must be a whole number above 0");
+  if (!Number.isInteger(dest) || dest < 1 || dest > 100000) throw new HttpError(422, `${partner.name} accepts between 1 and 100000 points per transfer`);
+  const expected = Math.round(partner.rate * debit);
+  if (Math.abs(dest - expected) > 1) throw new HttpError(422, `${debit} points convert to ${expected} ${partner.name} points, not ${dest}`);
+
+  const idem = input.idempotency_key == null ? null : String(input.idempotency_key);
+  if (idem && idem.length > 64) throw new HttpError(422, "idempotency_key is too long");
+
+  const { data, error } = await db.rpc("pulse_redemption_create", {
+    p: {
+      customer_ref: customerRef, idempotency_key: idem, partner_key: input.partner_key, cosmo_program_id: partner.program,
+      member_id: memberId, debit_points: debit, destination_points: dest,
+    },
+  });
+  if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
+
+  const order: Order = data.order;
+  if (!data.replayed) {
+    console.info("Redemption order created", order.reference_number, order.partner_key);
+    // @ts-ignore EdgeRuntime is a Supabase global
+    EdgeRuntime.waitUntil(submit(order).catch((e) => console.error("Submit failed", order.reference_number, e.message)));
+  }
+  return [order, data.replayed ? 200 : 201];
+}
+
+async function validateMember(input: Record<string, any>): Promise<boolean> {
+  const partner = PARTNERS[String(input.partner_key)];
+  if (!partner) throw new HttpError(422, `Partner ${JSON.stringify(input.partner_key)} is not available for redemption`);
+  const memberId = String(input.member_id ?? "").trim();
+  if (!memberId || memberId.length > 64) throw new HttpError(422, "member_id must be 1 to 64 characters");
+
+  let res: Response;
+  try {
+    res = await cosmo("POST", `/v1/programs/${encodeURIComponent(partner.program)}/validate-member`,
+      { destinationUserId: memberId }, INTERACTIVE_TIMEOUT_MS);
+  } catch (e) {
+    throw new HttpError(502, `Cosmo did not answer: ${(e as Error).message}`);
+  }
+  if (res.status !== 200) throw new HttpError(502, `Cosmo answered HTTP ${res.status}`);
+  return (await json(res)).data?.isValid === true;
+}
+
+// ---------- HTTP ----------
+
+function corsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get("Origin") ?? "";
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "content-type, accept, x-demo-operator-key, apikey, authorization",
+    "Access-Control-Max-Age": "600",
+    Vary: "Origin",
+  };
+  if (ALLOWED_ORIGINS.some((re) => re.test(origin))) headers["Access-Control-Allow-Origin"] = origin;
+  return headers;
+}
+
+async function route(req: Request): Promise<[unknown, number]> {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^.*?\/api\/demo\/v1/, "");
+  const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+
+  if (req.method === "POST" && path === "/redemption_orders") {
+    const [order, status] = await createOrder(body.redemption_order ?? {});
+    return [{ order: serialize(order), balance_points: await balanceFor(order.customer_ref) }, status];
+  }
+  if (req.method === "GET" && path === "/redemption_orders") {
+    const ref = customerRefParam(url);
+    let q = db.from("pulse_redemptions").select("*").order("created_at", { ascending: false }).order("id", { ascending: false }).limit(RECENT_LIMIT);
+    if (ref) q = q.eq("customer_ref", ref);
+    const { data, error } = await q;
+    if (error) throw error;
+    const orders = await Promise.all(data.map(recheckIfStale));
+    return [{ orders: orders.map(serialize), balance_points: ref ? await balanceFor(ref) : null }, 200];
+  }
+  const one = path.match(/^\/redemption_orders\/(\d+)$/);
+  if (req.method === "GET" && one) {
+    const ref = customerRefParam(url);
+    let q = db.from("pulse_redemptions").select("*").eq("id", Number(one[1]));
+    if (ref) q = q.eq("customer_ref", ref);
+    const { data, error } = await q.maybeSingle();
+    if (error) throw error;
+    if (!data) throw new HttpError(404, "Order not found");
+    return [{ order: serialize(await recheckIfStale(data)) }, 200];
+  }
+  if (req.method === "POST" && path === "/cosmo/members/validate") {
+    return [{ valid: await validateMember(body.member ?? {}) }, 200];
+  }
+  throw new HttpError(404, "Not found");
+}
+
+Deno.serve(async (req) => {
+  const cors = corsHeaders(req);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+
+  let payload: unknown, status: number;
+  try {
+    [payload, status] = await route(req);
+  } catch (e) {
+    status = e instanceof HttpError ? e.status : 500;
+    if (status >= 500) console.error("Request failed", req.method, new URL(req.url).pathname, (e as Error).message);
+    payload = { error: status >= 500 && !(e instanceof HttpError) ? "Something went wrong" : (e as Error).message };
+  }
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+});
