@@ -781,7 +781,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       var linkOf = function (id) {
         var x = OFFERS.filter(function (y) { return y.id === id; })[0], o = x && x.ps && PS.state && PS.state.offerById[x.ps];
         if (!o || !o.meta || !o.meta.link) return null;
-        var prog = o.meta.prog === 'Nova Everyday Cashback' ? 'novaeveryday' : 'nova';
+        var prog = 'nova';   // one Nova programme (014)
         return o.meta.link + (o.meta.link.indexOf('?') < 0 ? '?' : '&') + 'subid=' + encodeURIComponent('nova-bank-ae_' + prog + '_' + cust());
       };
       var openLink = function (id) { var u = linkOf(id); if (u) window.open(u, '_blank', 'noopener'); return !!u; };
