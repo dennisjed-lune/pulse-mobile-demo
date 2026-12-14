@@ -456,6 +456,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     activations: function (offerId, bank) { return (state && state.actBy && state.actBy[offerId + '|' + (bank || 'Nova Bank')]) || 0; },
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
     newRequest: function (p) { return after(rpc('pulse_new_request', { p: p })); },
+    /* The merchant group the merchant portal signs in as. It runs every CLO request (CR-); sourced offers (SO-) come from partners. */
+    MERCHANT: { name: 'Gulf Lifestyle Group', legal: 'Gulf Lifestyle Group LLC', web: 'gulflifestyle.ae' },
+    merchantOffer: function (o) { return o.kind === 'clo' && /^CR-/.test(o.id); },
     reset: function () { return rpc('pulse_reset').then(function (s) { set(s, 'live'); return state; }); },
     /* Audience: the Nova Bank customers that a targeting (cards, include rows, exclude rows) selects, from the shared
        customers and transactions. Returns { groups: [[card mask, customers]], removed: [...], samples: [ids] }. */
@@ -782,6 +785,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   };
 })();
 
+
 /* Wallet Redeem -> Airlines & hotels <- demo redemption API (TECH-10874, TECH-10886). Cosmo Points sandbox behind the cosmo Supabase Edge Function.
    Confirm on a mapped partner creates a real order; the function sends it to Cosmo and the wallet polls it.
    A failed order gives the points back and says why. Link checks the membership with Cosmo first.
@@ -992,7 +996,6 @@ document.addEventListener('DOMContentLoaded', async function() {
     return r;
   };
 })();
-
 </script>
 </body>
 </html>
