@@ -922,10 +922,14 @@ document.addEventListener('DOMContentLoaded', async function() {
     if (!lastRef || !comp.state || !comp.state.xfDone) return;
     requestAnimationFrame(function () {
       var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: function (n) { return n.nodeValue.indexOf('LN-TX-50912') >= 0 ? 1 : 3; } });
-      for (var n = w.nextNode(); n; n = w.nextNode()) n.nodeValue = n.nodeValue.replace('LN-TX-50912', lastRef);
+      for (var n = w.nextNode(); n; n = w.nextNode()) {
+        n.nodeValue = n.nodeValue.replace('LN-TX-50912', lastRef);
+        var pill = n.parentElement;   // the full reference is long: let the pill wrap as a rounded box, centred
+        if (pill) { pill.style.borderRadius = '12px'; pill.style.textAlign = 'center'; pill.style.overflowWrap = 'anywhere'; pill.style.maxWidth = '100%'; }
+      }
     });
   }
-  var shortRef = function (o) { return String(o.reference_number || '').split('-').slice(0, 3).join('-'); };
+  var fullRef = function (o) { return String(o.reference_number || ''); };   // full reference, as Cosmo, Admin and LuneHub show it
 
   function refund(comp, aed, keys, msg, partnerId) {
     comp.setState(function (st) {
@@ -996,7 +1000,7 @@ document.addEventListener('DOMContentLoaded', async function() {
           var t0 = Date.now(), r = confirm0.apply(this, arguments);
           var mine = function () { return (self.state.history || []).filter(function (h) { return h.kind === 'transfer' && +String(h.key).slice(1) >= t0; }).map(function (h) { return h.key; }); };
           R.create(order).then(function (j) {
-            var o = j.order; self.__psRedeemMine[o.id] = 1; lastRef = shortRef(o); showReference(self);
+            var o = j.order; self.__psRedeemMine[o.id] = 1; lastRef = fullRef(o); showReference(self);
             watch(self, o.id, aed, mine(), MAPPED[partnerId]);
           }).catch(function (e) {
             refund(self, aed, mine(), unavailable(e) ? 'Redemption is unavailable right now. Your points are back.' : e.message + '. Your points are back.', partnerId);
