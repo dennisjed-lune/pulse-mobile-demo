@@ -8,6 +8,8 @@
 //   POST /api/demo/v1/earnings                        Shop now in the wallet: an In progress purchase, no points yet (TECH-10898)
 //   POST /api/demo/v1/earnings/settle                 the bank's transaction upload (LuneHub, demo): settles it, 1 point per AED
 //   GET  /api/demo/v1/earnings[?customer_ref]         list purchases (all of them without customer_ref)
+//   POST /api/demo/v1/game/sync                       progress on the selected missions, streaks and badges; credits completed ones
+//   GET  /api/demo/v1/rewards[?customer_ref]          rewards credited for completed rules
 //   GET  /api/demo/v1/admitad/report?date_start&date_end  Admitad clicks, sales and orders for the lunedata ad space (read-only)
 // Orders live in public.pulse_redemptions, mock purchases in public.pulse_earnings (see supabase/migrations).
 
@@ -244,13 +246,16 @@ function serialize(o: Order): Order {
 
 // 48,350 demo points + points from mock purchases - points held by orders that did not fail.
 async function balanceFor(customerRef: string): Promise<number> {
-  const [held, earned] = await Promise.all([
+  const [held, earned, bonus] = await Promise.all([
     db.from("pulse_redemptions").select("debit_points").eq("customer_ref", customerRef).neq("status", "failed"),
     db.from("pulse_earnings").select("points").eq("customer_ref", customerRef),
+    db.from("pulse_rewards").select("points").eq("customer_ref", customerRef),   // missions, streaks and badges completed
   ]);
   if (held.error) throw held.error;
   if (earned.error) throw earned.error;
-  return START_POINTS + earned.data.reduce((t, r) => t + r.points, 0) - held.data.reduce((t, r) => t + r.debit_points, 0);
+  if (bonus.error) throw bonus.error;
+  return START_POINTS + earned.data.reduce((t, r) => t + r.points, 0) + bonus.data.reduce((t, r) => t + r.points, 0) -
+    held.data.reduce((t, r) => t + r.debit_points, 0);
 }
 
 async function createEarning(input: Record<string, any>): Promise<[Order, number]> {
@@ -411,6 +416,23 @@ async function route(req: Request): Promise<[unknown, number]> {
     const { data, error } = await q;
     if (error) throw error;
     return [{ earnings: data, balance_points: ref ? await balanceFor(ref) : null }, 200];
+  }
+  if (req.method === "POST" && path === "/game/sync") {   // progress on the bank's selected missions, streaks and badges; credits completed ones
+    const customerRef = String(body.customer_ref ?? "").trim().toUpperCase();
+    if (!CUSTOMER_REF.test(customerRef)) throw new HttpError(422, "customer_ref must be a wallet id, WALLET- followed by 16 hex characters");
+    const bankName = String(body.bank_name ?? "").trim().slice(0, 64);
+    const { data, error } = await db.rpc("pulse_game_sync", { p: { customer_ref: customerRef, bank_name: bankName } });
+    if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
+    for (const c of data.credited ?? []) console.info("Reward credited", c.reference, c.rule_id, c.points);
+    return [{ ...data, balance_points: await balanceFor(customerRef) }, 200];
+  }
+  if (req.method === "GET" && path === "/rewards") {
+    const ref = customerRefParam(url);
+    let q = db.from("pulse_rewards").select("*").order("created_at", { ascending: false }).limit(200);
+    if (ref) q = q.eq("customer_ref", ref);
+    const { data, error } = await q;
+    if (error) throw error;
+    return [{ rewards: data }, 200];
   }
   if (req.method === "GET" && path === "/admitad/report") {
     return [await admitadReport(url), 200];
