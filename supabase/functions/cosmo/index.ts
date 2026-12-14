@@ -4,6 +4,7 @@
 //   POST /api/demo/v1/redemption_orders               create an order, then send it to Cosmo in the background
 //   GET  /api/demo/v1/redemption_orders[?customer_ref] list orders (all of them without customer_ref)
 //   GET  /api/demo/v1/redemption_orders/:id           one order; a stalled or unconfirmed one is re-checked first
+//   GET  /api/demo/v1/cosmo/programs/fields?partner_key  the destination fields a partner needs (Cosmo Get Program Fields)
 //   POST /api/demo/v1/cosmo/members/validate          check a partner membership number with Cosmo
 //   POST /api/demo/v1/earnings                        Shop now in the wallet: an In progress purchase, no points yet (TECH-10898)
 //   POST /api/demo/v1/earnings/settle                 the bank's transaction upload (LuneHub, demo): settles it, 1 point per AED
@@ -118,7 +119,9 @@ async function issuePoints(order: Order): Promise<Outcome> {
     const res = await cosmo("POST", "/v1/transactions", {
       programId: order.cosmo_program_id,
       basePoints: order.destination_points,
-      destinationAccount: { destinationUserId: order.member_id },
+      destinationAccount: order.member_email   // the email on the partner account, when the customer gave one (some partners require it)
+        ? { destinationUserId: order.member_id, destinationUserEmail: order.member_email }
+        : { destinationUserId: order.member_id },
       referenceNumber: order.reference_number,
       partnerCode: PARTNER_CODE,
       description: `${order.bank_name} points redemption`,
@@ -229,6 +232,19 @@ async function recheckIfStale(order: Order): Promise<Order> {
   }
 }
 
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+function memberEmail(v: unknown): string | null {   // optional; when given it must look like an email
+  const e = String(v ?? "").trim().toLowerCase();
+  if (!e) return null;
+  if (e.length > 254 || !EMAIL.test(e)) throw new HttpError(422, "member_email is not a valid email address");
+  return e;
+}
+function maskEmail(v: unknown): string | null {   // d•••@example.com, like the member number shows only its end
+  const e = String(v ?? "");
+  const at = e.indexOf("@");
+  return at > 0 ? e.charAt(0) + "•••" + e.slice(at) : null;
+}
+
 function serialize(o: Order): Order {
   const member = String(o.member_id ?? "");
   const shown = Math.min(4, Math.floor(member.length / 2));
@@ -240,6 +256,7 @@ function serialize(o: Order): Order {
     cosmo_transaction_id: o.cosmo_transaction_id, cosmo_total_points: o.cosmo_total_points,
     error_code: o.error_code, error_message: o.error_message, attempts: o.attempts,
     member_id: "•".repeat(member.length - shown) + member.slice(member.length - shown),
+    member_email: maskEmail(o.member_email),
     submitted_at: o.submitted_at, finished_at: o.finished_at, created_at: o.created_at,
   };
 }
@@ -306,6 +323,7 @@ async function createOrder(input: Record<string, any>): Promise<[Order, number]>
 
   const customerRef = String(input.customer_ref ?? "");
   const memberId = String(input.member_id ?? "").trim();
+  const memberMail = memberEmail(input.member_email);
   const debit = Number(input.debit_points);
   const dest = Number(input.destination_points);
   if (!CUSTOMER_REF.test(customerRef)) throw new HttpError(422, "customer_ref must be a wallet id, WALLET- followed by 16 hex characters");
@@ -324,7 +342,7 @@ async function createOrder(input: Record<string, any>): Promise<[Order, number]>
   const { data, error } = await db.rpc("pulse_redemption_create", {
     p: {
       customer_ref: customerRef, idempotency_key: idem, bank_name: bankName, partner_key: input.partner_key, cosmo_program_id: partner.program,
-      member_id: memberId, debit_points: debit, destination_points: dest,
+      member_id: memberId, member_email: memberMail, debit_points: debit, destination_points: dest,
     },
   });
   if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
@@ -338,16 +356,37 @@ async function createOrder(input: Record<string, any>): Promise<[Order, number]>
   return [order, data.replayed ? 200 : 201];
 }
 
+// Which destination fields a partner needs (Cosmo's Get Program Fields), for example the member's email. Cached for 10 minutes.
+const fieldsCache = new Map<string, { at: number; data: Record<string, unknown> }>();
+async function programFields(partnerKey: string): Promise<Record<string, unknown>> {
+  const partner = PARTNERS[partnerKey];
+  if (!partner) throw new HttpError(422, `Partner ${JSON.stringify(partnerKey)} is not available for redemption`);
+  const hit = fieldsCache.get(partnerKey);
+  if (hit && Date.now() - hit.at < 600_000) return hit.data;
+  let res: Response;
+  try {
+    res = await cosmo("GET", `/v1/programs/${encodeURIComponent(partner.program)}/fields`, undefined, INTERACTIVE_TIMEOUT_MS);
+  } catch (e) {
+    throw new HttpError(502, `Cosmo did not answer: ${(e as Error).message}`);
+  }
+  const body = await json(res);
+  if (res.status !== 200) throw new HttpError(502, `Cosmo answered HTTP ${res.status}`);
+  const data = (body.data ?? body) as Record<string, unknown>;
+  fieldsCache.set(partnerKey, { at: Date.now(), data });
+  return data;
+}
+
 async function validateMember(input: Record<string, any>): Promise<boolean> {
   const partner = PARTNERS[String(input.partner_key)];
   if (!partner) throw new HttpError(422, `Partner ${JSON.stringify(input.partner_key)} is not available for redemption`);
   const memberId = String(input.member_id ?? "").trim();
   if (!memberId || memberId.length > 64) throw new HttpError(422, "member_id must be 1 to 64 characters");
+  const memberMail = memberEmail(input.member_email);
 
   let res: Response;
   try {
     res = await cosmo("POST", `/v1/programs/${encodeURIComponent(partner.program)}/validate-member`,
-      { destinationUserId: memberId }, INTERACTIVE_TIMEOUT_MS);
+      memberMail ? { destinationUserId: memberId, destinationUserEmail: memberMail } : { destinationUserId: memberId }, INTERACTIVE_TIMEOUT_MS);
   } catch (e) {
     throw new HttpError(502, `Cosmo did not answer: ${(e as Error).message}`);
   }
@@ -436,6 +475,9 @@ async function route(req: Request): Promise<[unknown, number]> {
   }
   if (req.method === "GET" && path === "/admitad/report") {
     return [await admitadReport(url), 200];
+  }
+  if (req.method === "GET" && path === "/cosmo/programs/fields") {
+    return [{ fields: await programFields(String(url.searchParams.get("partner_key") ?? "")) }, 200];
   }
   if (req.method === "POST" && path === "/cosmo/members/validate") {
     return [{ valid: await validateMember(body.member ?? {}) }, 200];
