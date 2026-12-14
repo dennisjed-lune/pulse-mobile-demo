@@ -385,6 +385,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 (function () {
   if (window.PulseStore) return;
   var CFG = { url: 'https://ycdtuebjuczbgizlergv.supabase.co', key: 'sb_publishable_KQA7qbKUN36lmrsEUK0LDA_aRauCKsX' };
+  var DEMO_API = CFG.url + '/functions/v1/cosmo';   // Kareem's cosmo Edge Function (TECH-10886, TECH-10898)
   var CACHE = 'pulse-store-cache-v1', POLL = 3000;
   var off = /[?&]offline(=|&|$)/.test(location.search);
   var subs = [], state = null, version = 0, busy = false, hubP = null;
@@ -453,6 +454,18 @@ document.addEventListener('DOMContentLoaded', async function() {
     programmesOf: function (bank) { return ((state && state.programmes) || []).filter(function (p) { return !bank || p.bank === bank; }); },
     bankStart: function (offerId, bank, from, by) { return after(rpc('pulse_bank_start', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_from: from, p_by: by || null })); },
     activate: function (offerId, bank, customer, on) { return after(rpc('pulse_activate', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_customer: customer, p_on: !!on })); },
+    /* Campaign figures (012): LuneHub saves the totals it works out. The merchant portal and Pulse Admin read the same ones. */
+    saveCampaignStats: function (bank, list) { return rpc('pulse_save_campaign_stats', { p_bank: bank || 'Nova Bank', p: list }).then(function (n) { return n ? load().then(function () { return n; }) : n; }); },
+    campaignStats: function (offerId, bank) {
+      var a = ((state && state.campaign_stats) || []).filter(function (c) { return c.offer_id === offerId && (!bank || c.bank === bank); });
+      return a.length ? a.reduce(function (t, c) { ['q', 'spend', 'acc', 'rev', 'hold', 'pay', 'demo'].forEach(function (k) { t[k] = (t[k] || 0) + (+c[k] || 0); }); return t; }, {}) : null;
+    },
+    /* Demo purchases (TECH-10898): the cosmo Edge Function makes one for each offer a wallet customer activates. No customer = the newest 200. */
+    demoPurchases: function (customer) {
+      var b = DEMO_API; try { b = localStorage.getItem('pulse-demo-api-v2') || DEMO_API; } catch (e) {}
+      return fetch(b.replace(/\/+$/, '') + '/api/demo/v1/earnings' + (customer ? '?customer_ref=' + encodeURIComponent(customer) : ''), { cache: 'no-store', headers: { Accept: 'application/json' } })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) { return j.earnings || []; });
+    },
     customerActivations: function (customer) { return rpc('pulse_customer_activations', { p_customer: customer }); },   // one wallet customer's activations (010)
     activations: function (offerId, bank) { return (state && state.actBy && state.actBy[offerId + '|' + (bank || 'Nova Bank')]) || 0; },
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
@@ -791,7 +804,9 @@ document.addEventListener('DOMContentLoaded', async function() {
       comp.state.active = act;
       if (!comp.__psAsked) {   // the customer's activations come from the store, so a reload keeps them (gap 3)
         comp.__psAsked = 1;
-        PS.customerActivations(cust()).then(function (rows) {
+        Promise.all([PS.customerActivations(cust()), PS.demoPurchases(cust()).catch(function () { return []; })]).then(function (res) {
+          var rows = res[0], used = res[1].filter(function (e) { return e.offer_kind !== 'clo'; })   // affiliate and promo offers the customer used: their demo purchases are stored (gap 4)
+            .map(function (e) { var w = list.filter(function (x) { return x.ps === e.offer_id; })[0]; return w && w.id; }).filter(Boolean);
           var mine = (rows || []).filter(function (r) { return r.bank === 'Nova Bank'; }).map(function (r) { return r.offer_id.toLowerCase(); });
           var first = !localStorage.getItem('pulse-wallet-seeded');
           if (first && !mine.length) {   // a new demo customer starts with two live offers on, saved to the store like a tap
@@ -799,7 +814,7 @@ document.addEventListener('DOMContentLoaded', async function() {
             mine.forEach(function (id) { comp.__psSend && comp.__psSend(id, true); });
           }
           localStorage.setItem('pulse-wallet-seeded', '1');
-          comp.__psActive = mine.concat(onlineGet()).filter(function (id, i, a) { return a.indexOf(id) === i; });
+          comp.__psActive = mine.concat(used, onlineGet()).filter(function (id, i, a) { return a.indexOf(id) === i; });
           comp.state.active = comp.__psActive.filter(function (id) { return ids[id]; });
         }).catch(function (e) { console.warn('[PulseStore] activations not loaded:', e.message); });
       }
