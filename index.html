@@ -1194,7 +1194,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       var had = comp.__psEarned[e.reference] || 0, now = e.status === 'settled' ? +e.points || 0 : 0;
       if (now <= had) return;
       comp.__psEarned[e.reference] = now; aed += (now - had) / PTS;
-      said = '+' + now.toLocaleString('en-US') + ' pts at ' + e.brand_name + '. ' + (e.bank_name || bankName()) + ' confirmed your AED ' +
+      said = '+' + now.toLocaleString('en-US') + ' pts at ' + e.brand_name + '. ' + bankName() + ' confirmed your AED ' +
         (+e.spend_aed).toLocaleString('en-US') + ' purchase.';
     });
     comp.__psEarnAed = (comp.__psEarnAed || 0) + aed; comp.setState(function (st) { return { redeemed: (st.redeemed || 0) - aed }; });   // also redraws the statement
@@ -1206,7 +1206,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     api('POST', '/earnings', { earning: { customer_ref: customer(), offer_id: w.ps, bank_name: bankName() } }).then(function (j) {
       var e = j.earning; e.wallet_id = walletId;
       sync(comp, [e], true);
-      if (!j.replayed) toast('Tracking your ' + e.brand_name + ' purchase. Points show once ' + (e.bank_name || bankName()) + ' confirms it.');
+      if (!j.replayed) toast('Tracking your ' + e.brand_name + ' purchase. Points show once ' + bankName() + ' confirms it.');
     }).catch(function (err) { console.warn('[PulseStore] purchase not tracked:', err.message); });
   }
   function checkEarnings(comp, quiet) {
