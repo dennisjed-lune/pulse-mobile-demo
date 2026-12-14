@@ -764,6 +764,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       };
       var openLink = function (id) { var u = linkOf(id); if (u) window.open(u, '_blank', 'noopener'); return !!u; };
       window.__PS_LINK = linkOf;
+      window.__PS_WOFFER = function (id, byStoreId) { return OFFERS.filter(function (y) { return byStoreId ? y.ps === id : y.id === id; })[0] || null; };   // TECH-10898: mock earning needs the store id and logo
       document.addEventListener('click', function (e) {   // Open again has no handler of its own to wrap
         var b = e.target.closest && e.target.closest('button, [role="button"]'); if (!b || !/^\s*Open again\s*$/.test(b.textContent)) return;
         var st = comp.state || {}; if (st.screen === 'detail' && st.detail) openLink(st.detail);
@@ -920,6 +921,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   function restore(comp) {   // the wallet keeps no state across reloads; the customer's orders give back the balance and history
     if (comp.__psRestored || document.readyState !== 'complete') return;   // a render before the wallet's last string scripts load locks in missing copy
     comp.__psRestored = 1;
+    comp.__psEarned = comp.__psEarned || {}; restoreEarnings(comp);
     R.list(customer()).then(function (j) {
       var held = (j.orders || []).filter(function (o) { return o.status !== 'failed' && !comp.__psRedeemMine[o.id]; });
       if (!held.length) return;
@@ -981,6 +983,63 @@ document.addEventListener('DOMContentLoaded', async function() {
     };
   }
 
+  /* Mock point earning (TECH-10898). Activating an offer (+ on a card offer, or Shop on an affiliate or promo offer) assumes
+     the customer then bought something there. The cosmo function picks the spend (AED 100 to 500, or the offer's minimum)
+     and credits the offer's rate in points straight away, once per offer. The balance goes up (the wallet's balance is
+     BALANCE - redeemed, so earned points lower "redeemed"), a toast says what was earned, and the purchase joins the
+     statement. Redemption can spend the earned points. On reload the customer's purchases come back with the orders. */
+  var STMT = null;   // the wallet's statement, handed to REGION_APPLY on its first render
+  (function () {
+    var wrap = function (fn) { return typeof fn !== 'function' || fn.__psStmt ? fn : Object.assign(function (d) { if (d && d.STATEMENT) STMT = d.STATEMENT; return fn.apply(this, arguments); }, { __psStmt: 1 }); };
+    var cur = wrap(window.REGION_APPLY);
+    try { Object.defineProperty(window, 'REGION_APPLY', { configurable: true, get: function () { return cur; }, set: function (v) { cur = wrap(v); } }); }
+    catch (e) { window.REGION_APPLY = cur; }
+  })();
+  var bankName = function () { return (window.BANK && window.BANK.en) || 'Nova Bank'; };
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function statementRow(e) {
+    if (!STMT) return;
+    var d = new Date(e.created_at), today = new Date().toDateString() === d.toDateString(), title = MONTHS[d.getMonth()];
+    var g = STMT.filter(function (x) { return x.key === 'ps-earn-' + title; })[0];
+    if (!g) { g = { key: 'ps-earn-' + title, title: title, rows: [] }; STMT.unshift(g); }
+    if (g.rows.some(function (r) { return r.key === e.reference; })) return;
+    var w = (window.__PS_WOFFER && (e.wallet_id ? window.__PS_WOFFER(e.wallet_id) : window.__PS_WOFFER(e.offer_id, true))) || {};
+    g.rows.unshift({ key: e.reference, brand: e.brand_name, initial: w.initial || String(e.brand_name).charAt(0), logo: w.logo, logoBg: w.logoBg || '#FFFFFF', logoFg: w.logoFg || '#111111',
+      date: today ? 'Today' : d.getDate() + ' ' + title.slice(0, 3), spend: 'AED ' + e.spend_aed + ' spend', amount: 'AED ' + (e.points / PTS).toFixed(2).replace(/\.00$/, ''), pending: false });
+  }
+  function credit(comp, earnings) {
+    var fresh = earnings.filter(function (e) { return !comp.__psEarned[e.reference]; });
+    if (!fresh.length) return 0;
+    fresh.forEach(function (e) { comp.__psEarned[e.reference] = 1; statementRow(e); });
+    var aed = fresh.reduce(function (t, e) { return t + e.points / PTS; }, 0);
+    comp.setState(function (st) { return { redeemed: (st.redeemed || 0) - aed }; });
+    return aed;
+  }
+  function earn(comp, walletId) {
+    var w = window.__PS_WOFFER && window.__PS_WOFFER(walletId);
+    if (!w || !w.ps || !base() || !uae()) return;
+    api('POST', '/earnings', { earning: { customer_ref: customer(), offer_id: w.ps, bank_name: bankName() } }).then(function (j) {
+      var e = j.earning; e.wallet_id = walletId;
+      if (credit(comp, [e]) && !j.replayed) {
+        toast('+' + (+e.points).toLocaleString('en-US') + ' pts at ' + e.brand_name + ' for a demo purchase of AED ' + (+e.spend_aed).toLocaleString('en-US') + '.');
+      }
+    }).catch(function (err) { console.warn('[PulseStore] demo purchase not credited:', err.message); });
+  }
+  function restoreEarnings(comp) {
+    api('GET', '/earnings?customer_ref=' + encodeURIComponent(customer())).then(function (j) { credit(comp, (j.earnings || []).slice().reverse()); })   // oldest first, so the newest ends on top
+      .catch(function (err) { console.warn('[PulseStore] demo purchases not loaded:', err.message); });
+  }
+  function hookEarn(comp) {
+    if (!comp || comp.__psEarn || typeof comp.activate !== 'function' || !comp.__psAct) return;
+    comp.__psEarn = 1; comp.__psEarned = comp.__psEarned || {};
+    var a1 = comp.activate;
+    comp.activate = function (id) {
+      var was = ((this.state && this.state.active) || []).indexOf(id) >= 0, r = a1.apply(this, arguments);
+      if (!was) earn(this, id);
+      return r;
+    };
+  }
+
   var apply0 = window.__PS_APPLY, copyBy = Date.now() + 5000, copyWait = 0;
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
     if (window.UI4 && !window.UI_FIX && Date.now() < copyBy) {   // the wallet merges its copy once, on the first render after UI4: hold that render until UI_FIX is in, or strings go missing for good
@@ -993,6 +1052,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     }
     var r = apply0 ? apply0.apply(this, arguments) : undefined;
     try { hook(comp); } catch (e) { console.warn('[PulseStore] redemption hooks not set:', e.message); }
+    try { hookEarn(comp); } catch (e) { console.warn('[PulseStore] earning hooks not set:', e.message); }
     return r;
   };
 })();

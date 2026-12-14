@@ -5,7 +5,9 @@
 //   GET  /api/demo/v1/redemption_orders[?customer_ref] list orders (all of them without customer_ref)
 //   GET  /api/demo/v1/redemption_orders/:id           one order; a stalled or unconfirmed one is re-checked first
 //   POST /api/demo/v1/cosmo/members/validate          check a partner membership number with Cosmo
-// Orders live in public.pulse_redemptions (see supabase/migrations).
+//   POST /api/demo/v1/earnings                        mock purchase after an offer is activated: credits points (TECH-10898)
+//   GET  /api/demo/v1/earnings[?customer_ref]         list mock purchases (all of them without customer_ref)
+// Orders live in public.pulse_redemptions, mock purchases in public.pulse_earnings (see supabase/migrations).
 
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 
@@ -238,11 +240,31 @@ function serialize(o: Order): Order {
   };
 }
 
+// 48,350 demo points + points from mock purchases - points held by orders that did not fail.
 async function balanceFor(customerRef: string): Promise<number> {
-  const { data, error } = await db.from("pulse_redemptions").select("debit_points")
-    .eq("customer_ref", customerRef).neq("status", "failed");
-  if (error) throw error;
-  return START_POINTS - data.reduce((t, r) => t + r.debit_points, 0);
+  const [held, earned] = await Promise.all([
+    db.from("pulse_redemptions").select("debit_points").eq("customer_ref", customerRef).neq("status", "failed"),
+    db.from("pulse_earnings").select("points").eq("customer_ref", customerRef),
+  ]);
+  if (held.error) throw held.error;
+  if (earned.error) throw earned.error;
+  return START_POINTS + earned.data.reduce((t, r) => t + r.points, 0) - held.data.reduce((t, r) => t + r.debit_points, 0);
+}
+
+async function createEarning(input: Record<string, any>): Promise<[Order, number]> {
+  const customerRef = String(input.customer_ref ?? "");
+  if (!CUSTOMER_REF.test(customerRef)) throw new HttpError(422, "customer_ref must be a wallet id, WALLET- followed by 16 hex characters");
+  const offerId = String(input.offer_id ?? "").trim();
+  if (!offerId || offerId.length > 64) throw new HttpError(422, "offer_id is required");
+  const bankName = String(input.bank_name ?? "").trim() || "Nova Bank";
+  if (bankName.length > 64) throw new HttpError(422, "bank_name is too long");
+
+  const { data, error } = await db.rpc("pulse_earning_create", {
+    p: { customer_ref: customerRef, offer_id: offerId, bank_name: bankName },
+  });
+  if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
+  if (!data.replayed) console.info("Mock purchase credited", data.earning.reference, data.earning.offer_id, data.earning.points);
+  return [data.earning, data.replayed ? 200 : 201];
 }
 
 function customerRefParam(url: URL): string | null {
@@ -352,6 +374,18 @@ async function route(req: Request): Promise<[unknown, number]> {
     if (error) throw error;
     if (!data) throw new HttpError(404, "Order not found");
     return [{ order: serialize(await recheckIfStale(data)) }, 200];
+  }
+  if (req.method === "POST" && path === "/earnings") {
+    const [earning, status] = await createEarning(body.earning ?? {});
+    return [{ earning, replayed: status === 200, balance_points: await balanceFor(earning.customer_ref) }, status];
+  }
+  if (req.method === "GET" && path === "/earnings") {
+    const ref = customerRefParam(url);
+    let q = db.from("pulse_earnings").select("*").order("created_at", { ascending: false }).limit(200);
+    if (ref) q = q.eq("customer_ref", ref);
+    const { data, error } = await q;
+    if (error) throw error;
+    return [{ earnings: data, balance_points: ref ? await balanceFor(ref) : null }, 200];
   }
   if (req.method === "POST" && path === "/cosmo/members/validate") {
     return [{ valid: await validateMember(body.member ?? {}) }, 200];
