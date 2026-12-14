@@ -467,6 +467,8 @@ document.addEventListener('DOMContentLoaded', async function() {
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) { return j.earnings || []; });
     },
     customerActivations: function (customer) { return rpc('pulse_customer_activations', { p_customer: customer }); },   // one wallet customer's activations (010)
+    giftcardOrder: function (o) { return rpc('pulse_giftcard_order', { p: o }); },   // buys a gift card with points (015)
+    giftcardsOf: function (customer) { return rpc('pulse_giftcards_of', { p_customer: customer }); },   // the customer's gift cards and codes (015)
     activations: function (offerId, bank) { return (state && state.actBy && state.actBy[offerId + '|' + (bank || 'Nova Bank')]) || 0; },
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
     newRequest: function (p) { return after(rpc('pulse_new_request', { p: p })); },
@@ -696,8 +698,9 @@ document.addEventListener('DOMContentLoaded', async function() {
   function giftRecord(o, base) {
     var w = (o.meta && o.meta.wallet) || {};
     var have = base.filter(function (g) { return g.id === w.gift; })[0];
-    if (have) return clone(have);
+    if (have) { have = clone(have); have.ps = o.id; return have; }   // ps: the store offer, for the gift card order (015)
     var t = clone(base[0] || {}), b = o.brand;
+    t.ps = o.id;
     t.id = 'g_' + o.brand_id; t.name = b.name; t.logo = 'ld:' + b.domain; t.cat = (o.meta && o.meta.category) || 'Shopping';
     t.initial = b.name.charAt(0).toUpperCase(); t.where = b.name + ' stores and online'; t.color = '#FFFFFF'; t.fg = '#111111';
     return t;
@@ -732,6 +735,8 @@ document.addEventListener('DOMContentLoaded', async function() {
 
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
     if (OFFERS) LAST_OFFERS = OFFERS;
+    if (GIFTCARDS) GIFTS = GIFTCARDS;
+    giftHook(comp);
     var s = PS.state;
     tiersOn(window.BANK);   // also clears leaked values on a bank outside the UAE
     if (OFFERS && OFFERS.__psSig && !uae()) {   // store data is in place but the bank is not in the UAE: start again from the wallet's own data
@@ -821,6 +826,67 @@ document.addEventListener('DOMContentLoaded', async function() {
       if (comp.state.detail && !ids[comp.state.detail]) comp.state.detail = null;
     }
     OFFERS.__psSig = sig;
+  };
+
+  // Gift cards (015). Confirm buys the card for real: the order spends the same demo points as the Cosmo transfers
+  // (TECH-10886), and the code and order number come from the store. A failed order gives the points back.
+  // After a reload, the customer's gift card orders come back into the history (window.__PS_GIFT_ROW).
+  var GIFTS = null, giftToastEl = null;
+  function giftToast(msg) {
+    if (!giftToastEl) {
+      giftToastEl = document.createElement('div'); giftToastEl.setAttribute('role', 'status');
+      giftToastEl.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);max-width:340px;width:calc(100% - 32px);box-sizing:border-box;' +
+        'padding:12px 16px;border-radius:14px;background:#1F1F1F;color:#FFFFFF;font-size:13.5px;line-height:1.4;z-index:9999;display:none;';
+      document.body.appendChild(giftToastEl);
+    }
+    giftToastEl.textContent = msg; giftToastEl.style.display = 'block';
+    clearTimeout(giftToastEl.__t); giftToastEl.__t = setTimeout(function () { giftToastEl.style.display = 'none'; }, 4000);
+  }
+  var hex16 = function () { var a = new Uint8Array(8); crypto.getRandomValues(a); return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); };
+  var giftOf = function (offerId) { return (GIFTS || []).filter(function (x) { return x.ps === offerId; })[0]; };
+  function giftHook(comp) {
+    if (!comp || comp.__psGift || typeof comp.renderVals !== 'function' || !PS.giftcardOrder) return;
+    var G = comp.__psGift = { busy: false, last: null }, rv = comp.renderVals;
+    comp.renderVals = function () {
+      var v = rv.apply(this, arguments), s = this.state || {}, self = this;
+      if (!v || PS.offline || !uae()) return v;
+      var g = s.gcId && GIFTS ? GIFTS.filter(function (x) { return x.id === s.gcId; })[0] : null;
+      if (g && g.ps && typeof v.confirmGiftcard === 'function') {
+        var c0 = v.confirmGiftcard;
+        v.confirmGiftcard = function () {
+          if (G.busy) return;
+          var t0 = Date.now(), r0 = s.redeemed || 0, r = c0.apply(this, arguments), tries = 0;
+          G.busy = true; G.last = null;
+          (function wait() {   // the wallet's own confirm updates its state first
+            var st = self.state || {};
+            if (!st.gcDone) { if (++tries < 20) return setTimeout(wait, 50); G.busy = false; return; }
+            var aed = (st.redeemed || 0) - r0;
+            var mine = (st.history || []).filter(function (h) { return h.kind === 'gift' && +String(h.key).slice(1) >= t0; }).map(function (h) { return h.key; });
+            PS.giftcardOrder({ customer_ref: cust(), offer_id: g.ps, value_aed: Math.round(aed), idempotency_key: hex16(),
+                               bank_name: (window.BANK && window.BANK.en) || 'Nova Bank' })
+              .then(function (j) { G.last = j.order; if (self.__psRedeemMine) self.__psRedeemMine[j.order.id] = 1; })
+              .catch(function (e) {
+                self.setState(function (st2) { return { redeemed: (st2.redeemed || 0) - aed, gcDone: false, history: (st2.history || []).filter(function (h) { return mine.indexOf(h.key) < 0; }) }; });
+                giftToast((/Not enough points/.test(e.message) ? 'Not enough points for this card.' : 'Gift cards are unavailable right now.') + ' Your points are back.');
+              })
+              .then(function () { G.busy = false; });
+          })();
+          return r;
+        };
+      }
+      if (s.gcDone && g && g.ps) {
+        if (G.last) { v.gcCode = G.last.code; v.gcOrderLine = String(v.gcOrderLine || '').replace(/YG-\d+/, G.last.order_no); }
+        else if (G.busy) { v.gcCode = '••••-••••-••••'; v.gcOrderLine = ''; }
+      }
+      return v;
+    };
+  }
+  window.__PS_GIFT_ROW = function (o) {
+    var g = giftOf(o.cosmo_program_id) || {}, off = PS.state && PS.state.offerById[o.cosmo_program_id];
+    var name = g.name || (off && off.brand ? off.brand.name : o.partner_key), d = new Date(o.created_at), today = new Date().toDateString() === d.toDateString();
+    return { key: 'ps' + o.id, brand: name, logo: g.logo, initial: (g.initial || name.charAt(0)).toUpperCase(), logoBg: g.color || '#FFFFFF', logoFg: g.fg || '#111111',
+      kind: 'gift', date: today ? 'Today' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      detail: 'AED ' + (+o.destination_points).toLocaleString('en-US') + ' card', aed: o.debit_points / 100, psOrder: o.id };
   };
 })();
 
@@ -954,6 +1020,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   }
 
   function historyRow(o) {
+    if (o.supplier === 'yougotagift' && window.__PS_GIFT_ROW) return window.__PS_GIFT_ROW(o);
     var p = MAPPED[o.partner_key] || {}, d = new Date(o.created_at), today = new Date().toDateString() === d.toDateString();
     return { key: 'ps' + o.id, brand: p.name || o.partner_name || o.partner_key, logo: p.logo, initial: (p.name || o.partner_key).charAt(0).toUpperCase(),
       logoBg: p.bg || '#FFFFFF', logoFg: p.fg || '#111111', kind: 'transfer',
