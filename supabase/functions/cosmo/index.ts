@@ -10,6 +10,7 @@
 //   POST /api/demo/v1/earnings/settle                 the bank's transaction upload (LuneHub, demo): settles it, 1 point per AED
 //   GET  /api/demo/v1/earnings[?customer_ref]         list purchases (all of them without customer_ref)
 //   POST /api/demo/v1/game/sync                       progress on the selected missions, streaks and badges; credits completed ones
+//   GET  /api/demo/v1/customers                       wallet customers (purchases, orders or activations), newest activity first
 //   GET  /api/demo/v1/rewards[?customer_ref]          rewards credited for completed rules
 //   GET  /api/demo/v1/admitad/report?date_start&date_end  Admitad clicks, sales and orders for the lunedata ad space (read-only)
 // Orders live in public.pulse_redemptions, mock purchases in public.pulse_earnings (see supabase/migrations).
@@ -464,6 +465,26 @@ async function route(req: Request): Promise<[unknown, number]> {
     if (error) throw new HttpError(error.code === "P0001" ? 422 : 500, error.message);
     for (const c of data.credited ?? []) console.info("Reward credited", c.reference, c.rule_id, c.points);
     return [{ ...data, balance_points: await balanceFor(customerRef) }, 200];
+  }
+  if (req.method === "GET" && path === "/customers") {   // wallet customers for LuneHub's Transaction Simulation, newest activity first
+    const [e, o, a] = await Promise.all([
+      db.from("pulse_earnings").select("customer_ref, bank_name, created_at").order("created_at", { ascending: false }).limit(500),
+      db.from("pulse_redemptions").select("customer_ref, bank_name, created_at").order("created_at", { ascending: false }).limit(500),
+      db.from("pulse_activations").select("customer, at").like("customer", "WALLET-%").order("at", { ascending: false }).limit(500),   // a new customer (?new) has only the 2 card offers switched on for them
+    ]);
+    for (const r of [e, o, a]) if (r.error) throw r.error;
+    const by = new Map<string, { customer_ref: string; bank_name: string | null; last_at: string }>();
+    const add = (ref: string, bank: string | null, at: string) => {
+      if (!CUSTOMER_REF.test(ref)) return;
+      const cur = by.get(ref);
+      if (!cur) by.set(ref, { customer_ref: ref, bank_name: bank, last_at: at });
+      else { if (at > cur.last_at) cur.last_at = at; if (!cur.bank_name && bank) cur.bank_name = bank; }
+    };
+    e.data!.forEach((r) => add(r.customer_ref, r.bank_name, r.created_at));
+    o.data!.forEach((r) => add(r.customer_ref, r.bank_name, r.created_at));
+    a.data!.forEach((r) => add(r.customer, null, r.at));   // activations are saved under Nova Bank whatever bank the wallet shows, so no bank from them
+    const customers = [...by.values()].sort((x, y) => (x.last_at < y.last_at ? 1 : -1)).slice(0, 200);
+    return [{ customers }, 200];
   }
   if (req.method === "GET" && path === "/rewards") {
     const ref = customerRefParam(url);
