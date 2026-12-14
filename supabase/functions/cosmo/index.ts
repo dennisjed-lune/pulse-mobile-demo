@@ -303,8 +303,12 @@ async function validateMember(input: Record<string, any>): Promise<boolean> {
   } catch (e) {
     throw new HttpError(502, `Cosmo did not answer: ${(e as Error).message}`);
   }
+  const body = await json(res);
+  // Cosmo answers a malformed number (for example with hyphens) with 400 and isValid: false.
+  // That is a "no such member" for the wallet, not an outage.
+  if (res.status === 400 && body.data?.isValid === false) return false;
   if (res.status !== 200) throw new HttpError(502, `Cosmo answered HTTP ${res.status}`);
-  return (await json(res)).data?.isValid === true;
+  return body.data?.isValid === true;
 }
 
 // ---------- HTTP ----------
