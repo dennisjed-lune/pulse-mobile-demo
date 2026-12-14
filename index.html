@@ -781,7 +781,10 @@ document.addEventListener('DOMContentLoaded', async function() {
     hide(OFFERS, OFFERS.__psOrig, list);
     if (GIFTCARDS && (GIFTCARDS.length || GIFTCARDS.__psBase)) {   // an empty list can fill again
       if (!GIFTCARDS.__psBase || GIFTCARDS.__psTop !== GIFTCARDS.__top) { GIFTCARDS.__psBase = clone(GIFTCARDS); GIFTCARDS.__psTop = GIFTCARDS.__top; }
+      var nova = ((PS.state && PS.state.programmes) || []).filter(function (p) { return p.id === 'nova'; })[0], rank = (nova && nova.rank) || [];
+      var rkOf = function (o) { var i = rank.indexOf(o.id); return i < 0 ? 1e6 : i; };   // Pulse Admin's catalogue rank comes first
       var gifts = PS.walletOffers().filter(function (o) { return o.kind === 'redemption' && o.partner_id === 'ygg'; })
+        .sort(function (a, b) { return rkOf(a) - rkOf(b); })
         .map(function (o) { return giftRecord(o, GIFTCARDS.__psBase); });
       GIFTCARDS.splice.apply(GIFTCARDS, [0, GIFTCARDS.length].concat(gifts));
       hide(GIFTCARDS, GIFTCARDS.__psBase, gifts);
