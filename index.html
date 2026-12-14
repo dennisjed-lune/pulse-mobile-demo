@@ -1173,6 +1173,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     }).catch(function (err) { console.warn('[PulseStore] purchase not tracked:', err.message); });
   }
   function checkEarnings(comp, quiet) {
+    try { gameSync(comp); } catch (e) {}
     if (comp.__psChecking) return;
     comp.__psChecking = 1;
     api('GET', '/earnings?customer_ref=' + encodeURIComponent(customer())).then(function (j) { sync(comp, (j.earnings || []).slice().reverse(), quiet); })   // oldest first, so the newest ends on top
@@ -1227,6 +1228,82 @@ document.addEventListener('DOMContentLoaded', async function() {
     setTimeout(function () { try { comp.setState(st); } catch (e) { console.warn('[PulseStore] wallet screen not restored:', e.message); } }, 0);
   }
 
+  /* Missions, streaks and badges from Supabase (TECH-10898). Lune creates a rule in Pulse Admin, the bank accepts it in LuneHub,
+     and the Rewards screen shows the bank's selected rules: missions under Challenges, the streak in the weekly card, badges under
+     Badges. The rules are the store's game_rules (016). Progress comes from POST /game/sync (counted from the customer's settled purchases and activations), every 5 seconds
+     with the purchases check. A rule the customer completes credits its points once: a toast, a statement row and a higher balance.
+     Rewards already credited come back on reload. */
+  function bonusRow(w) {
+    if (!STMT) return;
+    var d = new Date(w.created_at), today = new Date().toDateString() === d.toDateString(), title = MONTHS[d.getMonth()];
+    var g = STMT.filter(function (x) { return x.key === 'ps-earn-' + title; })[0];
+    if (!g) { g = { key: 'ps-earn-' + title, title: title, rows: [] }; STMT.unshift(g); }
+    if (g.rows.some(function (r) { return r.key === w.reference; })) return;
+    g.rows.unshift({ key: w.reference, brand: w.rule_name, initial: String(w.rule_name).charAt(0), logo: null, logoBg: 'var(--secondary)', logoFg: '#FFFFFF',
+      date: today ? 'Today' : d.getDate() + ' ' + title.slice(0, 3), spend: 'AED 0 spend', amount: 'AED ' + (w.points / PTS).toFixed(2).replace(/\.00$/, ''), pending: false });
+  }
+  function creditBonus(comp, rewards, quiet) {
+    var aed = 0, said = null;
+    rewards.forEach(function (w) {
+      if (comp.__psBonus[w.reference]) return;
+      comp.__psBonus[w.reference] = 1; bonusRow(w); aed += w.points / PTS;
+      said = '+' + (+w.points).toLocaleString('en-US') + ' pts: ' + w.rule_name + ' ' + (w.rule_type === 'Badge' ? 'badge earned' : w.rule_type === 'Streak' ? 'streak complete' : 'mission complete') + '.';
+    });
+    if (aed) comp.setState(function (st) { return { redeemed: (st.redeemed || 0) - aed }; });
+    if (said && !quiet) toast(said);
+  }
+  function gameSync(comp) {
+    if (comp.__psGameBusy || !base() || !uae()) return;
+    comp.__psGameBusy = 1; comp.__psBonus = comp.__psBonus || {};
+    var first = !comp.__psGameRules;
+    var go = first ? api('GET', '/rewards?customer_ref=' + encodeURIComponent(customer())).then(function (j) { creditBonus(comp, (j.rewards || []).slice().reverse(), true); }) : Promise.resolve();
+    go.then(function () { return api('POST', '/game/sync', { customer_ref: customer(), bank_name: bankName() }); })
+      .then(function (j) { comp.__psGameRules = j.rules || []; creditBonus(comp, j.credited || [], false); comp.setState({}); })
+      .catch(function (e) { console.warn('[PulseStore] missions not loaded:', e.message); })
+      .then(function () { comp.__psGameBusy = 0; });
+  }
+  function hookGame(comp) {
+    if (!comp || comp.__psGame || typeof comp.renderVals !== 'function') return;
+    comp.__psGame = 1; comp.__psBonus = comp.__psBonus || {};
+    var rv = comp.renderVals;
+    comp.renderVals = function () {
+      var v = rv.apply(this, arguments), R = this.__psGameRules, self = this;
+      if (!v || !R || !uae()) return v;
+      var pts = function (n) { return '+' + (+n).toLocaleString('en-US') + ' pts'; };
+      var home = function () { self.setState({ screen: 'offers', cat: null, query: '' }); };
+      var missions = R.filter(function (r) { return r.type !== 'Streak'; });   // missions and badges: the profile's Challenges card (this layout shows no badge grid)
+      v.challenges = missions.map(function (r, i) {
+        return { key: 'g-' + r.id, title: r.type === 'Badge' ? (r.badge || r.name) + ' · badge' : r.name, sub: r.completed ? '✓ ' + r.reward : r.crit, onPick: home, reward: pts(r.points),
+          progress: !r.tracked ? 'Tracked by the bank' : r.meas === 'Total spend (AED)' ? 'AED ' + (+r.done).toLocaleString('en-US') + ' of ' + (+r.target).toLocaleString('en-US') : r.done + ' of ' + r.target,
+          pct: Math.max(4, Math.round(r.done / r.target * 100)) + '%', done: !!r.completed, open: !r.completed,
+          sep: i < missions.length - 1 ? '1px solid var(--border-subtle)' : 'none' };
+      });
+      var st = R.filter(function (r) { return r.type === 'Streak'; })[0];
+      if (st) {
+        v.streakWeeks = st.done;
+        v.streakNote = st.completed ? '✓ ' + pts(st.points) : pts(st.points) + ' at week ' + st.target;
+        v.streakLine = st.name + ': ' + st.crit + '.';
+        v.streakDays = Array.from({ length: st.target }, function (_, i) {
+          var on = i < st.done;
+          return { key: 'w' + i, label: 'W' + (i + 1), mark: on ? '✓' : '', bg: on ? 'var(--secondary)' : 'transparent',
+            border: on ? 'var(--secondary)' : 'var(--border-default)', fg: '#FFFFFF', labelFg: on ? 'var(--secondary)' : 'var(--text-tertiary)' };
+        });
+      }
+      var bs = R.filter(function (r) { return r.type === 'Badge'; }), icon = (v.badges && v.badges[0] && v.badges[0].icon) || '';
+      if (bs.length) {
+        v.badges = bs.map(function (r) {
+          var got = !!r.completed;
+          return { key: 'g-' + r.id, name: r.badge || r.name, sub: got ? r.reward : r.done + '/' + r.target + ' · ' + r.crit, icon: icon,
+            bg: got ? 'var(--surface-card)' : 'transparent', border: got ? 'var(--border-emerald)' : 'var(--border-subtle)',
+            ringBg: got ? 'var(--surface-emerald)' : 'var(--surface-muted)', iconFg: got ? 'var(--secondary)' : 'var(--text-tertiary)',
+            fg: got ? 'var(--text-primary)' : 'var(--text-tertiary)' };
+        });
+        v.badgeCount = bs.filter(function (r) { return r.completed; }).length + ' of ' + bs.length;
+      }
+      return v;
+    };
+  }
+
   var apply0 = window.__PS_APPLY, copyBy = Date.now() + 5000, copyWait = 0;
   window.__PS_APPLY = function (OFFERS, GIFTCARDS, comp) {
     if (window.UI4 && !window.UI_FIX && Date.now() < copyBy) {   // the wallet merges its copy once, on the first render after UI4: hold that render until UI_FIX is in, or strings go missing for good
@@ -1241,6 +1318,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     try { hook(comp); } catch (e) { console.warn('[PulseStore] redemption hooks not set:', e.message); }
     try { hookEarn(comp); } catch (e) { console.warn('[PulseStore] earning hooks not set:', e.message); }
     try { uiKeep(comp, OFFERS); } catch (e) { console.warn('[PulseStore] wallet screen not kept:', e.message); }
+    try { hookGame(comp); } catch (e) { console.warn('[PulseStore] missions hook not set:', e.message); }
     return r;
   };
 })();
