@@ -1115,13 +1115,28 @@ document.addEventListener('DOMContentLoaded', async function() {
     var w = (window.__PS_WOFFER && (e.wallet_id ? window.__PS_WOFFER(e.wallet_id) : window.__PS_WOFFER(e.offer_id, true))) || {};
     var open = e.status === 'in_progress';
     var fields = { brand: e.brand_name, initial: w.initial || String(e.brand_name).charAt(0), logo: w.logo, logoBg: w.logoBg || '#FFFFFF', logoFg: w.logoFg || '#111111',
-      date: today ? 'Today' : d.getDate() + ' ' + title.slice(0, 3),
-      spend: open ? 'Waiting for ' + (e.bank_name || bankName()) : 'AED ' + (+e.spend_aed).toLocaleString('en-US') + ' spend',
+      date: today && !open ? 'Today' : d.getDate() + ' ' + title.slice(0, 3),   // In progress needs a real date: the wallet adds the refund window to it
+      spend: open ? 'AED - spend' : 'AED ' + (+e.spend_aed).toLocaleString('en-US') + ' spend',   // no amount yet: the wallet renders it as NaN, see waitingText
       amount: 'AED ' + (open ? 0 : (e.points / PTS).toFixed(2).replace(/\.00$/, '')), pending: open, payable: open ? 'Tracked from Shop now' : '' };
     var row = g.rows.filter(function (r) { return r.key === e.reference; })[0];
     if (row) Object.assign(row, fields); else g.rows.unshift(Object.assign({ key: e.reference }, fields));
   }
-  function sync(comp, earnings, quiet) {   // earnings oldest first; quiet: no toasts (first load)
+  var waitingText = function () {   // the statement formats the spend as a number; an In progress purchase has none yet
+    if (waitingText.on || !window.MutationObserver) return;
+    waitingText.on = 1;
+    var fix = function (n) { if (n.nodeValue && n.nodeValue.indexOf('NaN spend') >= 0) n.nodeValue = n.nodeValue.replace(/\S*\s?NaN spend/, 'waiting for ' + bankName()); };
+    var walk = function (root) {
+      if (root.nodeType === 3) return fix(root);
+      var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: function (n) { return n.nodeValue.indexOf('NaN spend') >= 0 ? 1 : 3; } });
+      for (var n = w.nextNode(); n; n = w.nextNode()) fix(n);
+    };
+    new MutationObserver(function (list) {
+      list.forEach(function (m) { if (m.type === 'characterData') fix(m.target); else Array.prototype.forEach.call(m.addedNodes, walk); });
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    walk(document.body);
+  };
+  function sync(comp, earnings, quiet) {
+    if (earnings.some(function (e) { return e.status === 'in_progress'; })) waitingText();   // earnings oldest first; quiet: no toasts (first load)
     var aed = 0, said = null;
     earnings.forEach(function (e) {
       statementRow(e);
