@@ -8,6 +8,7 @@
 //   POST /api/demo/v1/earnings                        Shop now in the wallet: an In progress purchase, no points yet (TECH-10898)
 //   POST /api/demo/v1/earnings/settle                 the bank's transaction upload (LuneHub, demo): settles it, 1 point per AED
 //   GET  /api/demo/v1/earnings[?customer_ref]         list purchases (all of them without customer_ref)
+//   GET  /api/demo/v1/admitad/report?date_start&date_end  Admitad clicks, sales and orders for the lunedata ad space (read-only)
 // Orders live in public.pulse_redemptions, mock purchases in public.pulse_earnings (see supabase/migrations).
 
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
@@ -411,10 +412,85 @@ async function route(req: Request): Promise<[unknown, number]> {
     if (error) throw error;
     return [{ earnings: data, balance_points: ref ? await balanceFor(ref) : null }, 200];
   }
+  if (req.method === "GET" && path === "/admitad/report") {
+    return [await admitadReport(url), 200];
+  }
   if (req.method === "POST" && path === "/cosmo/members/validate") {
     return [{ valid: await validateMember(body.member ?? {}) }, 200];
   }
   throw new HttpError(404, "Not found");
+}
+
+// ---------- Admitad publisher reports (LuneHub Affiliate Analytics, demo meeting 14 Dec 2026) ----------
+// Read-only: the "statistics" scope of the publisher API. Credentials are the ad space owner's API client
+// (Admitad account -> "Show credentials"), kept as function secrets ADMITAD_CLIENT_ID and ADMITAD_CLIENT_SECRET.
+const ADMITAD = "https://api.admitad.com";
+const ADMITAD_CACHE_MS = 60_000;
+let admitadToken: { value: string; expiresAt: number } | null = null;
+const admitadCache = new Map<string, { at: number; data: unknown }>();
+
+async function admitadAccessToken(): Promise<string> {
+  if (admitadToken && admitadToken.expiresAt > Date.now() + 60_000) return admitadToken.value;
+  const id = Deno.env.get("ADMITAD_CLIENT_ID") ?? "", secret = Deno.env.get("ADMITAD_CLIENT_SECRET") ?? "";
+  if (!id || !secret) throw new HttpError(503, "Admitad is not connected: set ADMITAD_CLIENT_ID and ADMITAD_CLIENT_SECRET");
+  const res = await fetch(`${ADMITAD}/token/`, {
+    method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${id}:${secret}`), "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "client_credentials", client_id: id, scope: "statistics" }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.access_token) {
+    console.error("Admitad token refused", res.status, body.error ?? "", body.error_description ?? "");
+    throw new HttpError(502, `Admitad refused the API credentials (${res.status}${body.error ? ", " + body.error : ""})`);
+  }
+  admitadToken = { value: body.access_token, expiresAt: Date.now() + (Number(body.expires_in) || 3600) * 1000 };
+  return admitadToken.value;
+}
+
+async function admitadGet(path: string, params: Record<string, string>): Promise<any> {
+  const res = await fetch(`${ADMITAD}${path}?${new URLSearchParams(params)}`, {
+    headers: { Authorization: `Bearer ${await admitadAccessToken()}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) admitadToken = null;
+  if (!res.ok) throw new HttpError(502, `Admitad ${path} answered ${res.status}`);
+  return body;
+}
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const admitadDay = (iso: string) => iso.split("-").reverse().join(".");   // 2026-12-14 -> 14.12.2026
+
+async function admitadReport(url: URL): Promise<unknown> {
+  const start = url.searchParams.get("date_start") ?? "", end = url.searchParams.get("date_end") ?? "";
+  if (!ISO_DAY.test(start) || !ISO_DAY.test(end) || start > end) throw new HttpError(422, "date_start and date_end must be YYYY-MM-DD, start first");
+  const key = `${start}|${end}`, hit = admitadCache.get(key);
+  if (hit && Date.now() - hit.at < ADMITAD_CACHE_MS) return hit.data;
+
+  const range = { date_start: admitadDay(start), date_end: admitadDay(end) };
+  const camps = await admitadGet("/statistics/campaigns/", { ...range, limit: "500", order_by: "-clicks" });
+  const actions: any[] = [];
+  for (let offset = 0; offset < 2000; offset += 500) {   // up to 2,000 orders
+    const page = await admitadGet("/statistics/actions/", { ...range, limit: "500", offset: String(offset), order_by: "-datetime" });
+    actions.push(...(page.results ?? []));
+    if (!page._meta || offset + 500 >= page._meta.count) break;
+  }
+  const num = (v: unknown) => Number(v) || 0;
+  const data = {
+    source: "admitad", date_start: start, date_end: end, fetched_at: new Date().toISOString(),
+    campaigns: (camps.results ?? []).map((c: any) => ({
+      id: c.advcampaign_id, name: c.advcampaign_name, currency: c.currency, views: num(c.views), clicks: num(c.clicks),
+      leads: num(c.leads_sum), sales: num(c.sales_sum), on_hold: num(c.payment_sum_open), confirmed: num(c.payment_sum_approved), declined: num(c.payment_sum_declined),
+    })),
+    actions: actions.map((a: any) => ({
+      id: a.action_id, campaign_id: a.advcampaign_id, campaign: a.advcampaign_name, order_id: a.order_id, type: a.action_type,
+      status: a.status, action_date: a.action_date, click_date: a.click_date, cart: num(a.cart), payment: num(a.payment),
+      currency: a.currency, promocode: a.promocode ?? null, subid: a.subid ?? null,
+    })),
+  };
+  admitadCache.set(key, { at: Date.now(), data });
+  return data;
 }
 
 Deno.serve(async (req) => {
