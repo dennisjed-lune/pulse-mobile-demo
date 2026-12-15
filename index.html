@@ -498,6 +498,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
     offerTerms: function (offerId, t) { return rpc('pulse_offer_terms', { p_offer: offerId, p_args: t || {} }); },   // name, description, budget, mode, refund window (018)
     newRequest: function (p) { return after(rpc('pulse_new_request', { p: p })); },
+    onboardBrand: function (p) { return after(rpc('pulse_brand_onboard', { p: p })); },   // portal onboarding or brand edit: brand + merchant + MIDs (023)
     /* The merchant group the merchant portal signs in as. It runs every CLO request (CR-); sourced offers (SO-) come from partners. */
     MERCHANT: { name: 'Gulf Lifestyle Group', legal: 'Gulf Lifestyle Group LLC', web: 'gulflifestyle.ae' },
     merchantOffer: function (o) { return o.kind === 'clo' && /^CR-/.test(o.id); },
