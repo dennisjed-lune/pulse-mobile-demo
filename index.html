@@ -490,6 +490,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     giftcardsOf: function (customer) { return rpc('pulse_giftcards_of', { p_customer: customer }); },   // the customer's gift cards and codes (015)
     activations: function (offerId, bank) { return (state && state.actBy && state.actBy[offerId + '|' + (bank || 'Nova Bank')]) || 0; },
     toggle: function (what, id, on) { return after(rpc('pulse_toggle', { p_what: what, p_id: id, p_on: !!on })); },
+    offerTerms: function (offerId, t) { return rpc('pulse_offer_terms', { p_offer: offerId, p_args: t || {} }); },   // name, description, budget, mode, refund window (018)
     newRequest: function (p) { return after(rpc('pulse_new_request', { p: p })); },
     /* The merchant group the merchant portal signs in as. It runs every CLO request (CR-); sourced offers (SO-) come from partners. */
     MERCHANT: { name: 'Gulf Lifestyle Group', legal: 'Gulf Lifestyle Group LLC', web: 'gulflifestyle.ae' },
@@ -697,6 +698,10 @@ document.addEventListener('DOMContentLoaded', async function() {
     r.channel = chan(o.channel); r.cat = b.category; r.value = pct;
     r.valueNote = 'back' + (o.cap ? ', up to AED ' + (+o.cap) : '') + (o.min_spend ? ' when you spend AED ' + (+o.min_spend) + ' or more' : '');
     dates(r, o); r.howPaid = 'Paid ' + (o.refund_days || 30) + ' days after your purchase';
+    /* Offer conditions come from the campaign, not the wallet's category defaults or the template's copy (15 Dec 2026) */
+    var tm = window.OFFER_TERMS || (window.OFFER_TERMS = {}), mn = +o.min_spend || 0;
+    tm[r.id] = { min: mn, cap: +o.cap || 0, hold: o.refund_days || 14 };
+    r.qualifies = (mn ? ['Spend of AED ' + mn + ' or more in one purchase'] : []).concat(['Any ' + b.name + ' branch in the UAE']);
     delete r.city; delete r.place2; delete r.place;   // template copy can name a branch or area
     if (r.channel === 'Online') { r.psApp = true; r.channel = 'In-store'; }   // card-linked online: a card offer in the brand's app, with card steps, not a link offer
     else r.place = 'All ' + b.name + ' branches in the UAE';
