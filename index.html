@@ -1206,7 +1206,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     var fields = { brand: e.brand_name, initial: w.initial || String(e.brand_name).charAt(0), logo: w.logo, logoBg: w.logoBg || '#FFFFFF', logoFg: w.logoFg || '#111111',
       date: today && !open ? 'Today' : d.getDate() + ' ' + title.slice(0, 3),   // In progress needs a real date: the wallet adds the refund window to it
       spend: open ? 'AED - spend' : 'AED ' + (+e.spend_aed).toLocaleString('en-US') + ' spend',   // no amount yet: the wallet renders it as NaN, see waitingText
-      amount: 'AED ' + (open ? 0 : (e.points / PTS).toFixed(2).replace(/\.00$/, '')), pending: open, payable: open ? 'Tracked from Shop now' : '' };
+      amount: 'AED ' + (open ? 0 : (e.points / PTS).toFixed(2).replace(/\.00$/, '')), pending: open, payable: open ? 'Tracked from Shop now' : e.decision === 'rejected' ? (e.reason === 'cap_customer' ? 'No cashback: cap reached' : 'No cashback: below the minimum spend') : '' };   // 021: the purchase did not meet the campaign rules
     var row = g.rows.filter(function (r) { return r.key === e.reference; })[0];
     if (row) Object.assign(row, fields); else g.rows.unshift(Object.assign({ key: e.reference }, fields));
   }
