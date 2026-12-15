@@ -703,6 +703,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     tm[r.id] = { min: mn, cap: +o.cap || 0, hold: o.refund_days || 14 };
     r.qualifies = (mn ? ['Spend of AED ' + mn + ' or more in one purchase'] : []).concat(['Any ' + b.name + ' branch in the UAE']);
     delete r.city; delete r.place2; delete r.place;   // template copy can name a branch or area
+    if (!w.tpl) { delete r.why; delete r.whyFamily; }   // a merchant's new campaign has no wallet copy, so no reason borrowed from the template (15 Dec 2026)
     if (r.channel === 'Online') { r.psApp = true; r.channel = 'In-store'; }   // card-linked online: a card offer in the brand's app, with card steps, not a link offer
     else r.place = 'All ' + b.name + ' branches in the UAE';
     if (typeof r.deal === 'string') r.deal = r.deal.replace(/\s+(today|tonight|this weekend)\b/i, '');   // the template's one-day wording; store offers run to their end date
