@@ -481,6 +481,11 @@ document.addEventListener('DOMContentLoaded', async function() {
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (j) { return j.earnings || []; });
     },
     customerActivations: function (customer) { return rpc('pulse_customer_activations', { p_customer: customer }); },   // one wallet customer's activations (010)
+    /* Shop now on a link or code offer records a click (017), not a purchase. Admitad counts the same click in its own reports,
+       which Affiliate Analytics shows. The wallet uses the store's clicks to keep an opened offer active after a reload. */
+    click: function (offerId, bank, customer) { return rpc('pulse_click', { p_offer: offerId, p_bank: bank || 'Nova Bank', p_customer: customer }); },
+    clicksByDay: function (days) { return rpc('pulse_clicks_by_day', { p_days: days || 400 }); },
+    customerClicks: function (customer) { return rpc('pulse_customer_clicks', { p_customer: customer }); },
     giftcardOrder: function (o) { return rpc('pulse_giftcard_order', { p: o }); },   // buys a gift card with points (015)
     giftcardsOf: function (customer) { return rpc('pulse_giftcards_of', { p_customer: customer }); },   // the customer's gift cards and codes (015)
     activations: function (offerId, bank) { return (state && state.actBy && state.actBy[offerId + '|' + (bank || 'Nova Bank')]) || 0; },
@@ -652,7 +657,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         shopLabel: ar ? '\u062a\u0633\u0648\u0651\u0642' : 'Shop', shopAria: (ar ? '\u062a\u0633\u0648\u0651\u0642 \u0645\u0646 ' : 'Shop at ') + o.brand,
         openAria: (ar ? '\u0627\u0641\u062a\u062d \u0639\u0631\u0636 ' : 'Open the offer of ') + o.brand,
         onOpen: function () { comp.tap(o.id); },
-        onShop: function (e) { if (e) e.stopPropagation(); if ((comp.state.active || []).indexOf(o.id) >= 0) window.open(window.__PS_LINK(o.id), '_blank', 'noopener'); else comp.activate(o.id); } };
+        onShop: function (e) { if (e) e.stopPropagation(); if ((comp.state.active || []).indexOf(o.id) >= 0) { if (window.__PS_OPEN) window.__PS_OPEN(o.id); else window.open(window.__PS_LINK(o.id), '_blank', 'noopener'); } else comp.activate(o.id); } };
     });
     return { psLinked: items, hasPsLinked: items.length > 0,
       psLinkedTitle: ar ? '\u062a\u0633\u0648\u0651\u0642 \u0639\u0628\u0631 \u0627\u0644\u0631\u0627\u0628\u0637' : 'Shop through the link',
@@ -819,8 +824,12 @@ document.addEventListener('DOMContentLoaded', async function() {
         var prog = 'nova';   // one Nova programme (014)
         return o.meta.link + (o.meta.link.indexOf('?') < 0 ? '?' : '&') + 'subid=' + encodeURIComponent('nova-bank-ae_' + prog + '_' + cust());
       };
-      var openLink = function (id) { var u = linkOf(id); if (u) window.open(u, '_blank', 'noopener'); return !!u; };
-      window.__PS_LINK = linkOf;
+      var openLink = function (id) {   // each opening is one click in Affiliate Analytics (017), not a purchase (Dennis, 15 Dec 2026)
+        var u = linkOf(id), x = OFFERS.filter(function (y) { return y.id === id; })[0];
+        if (x && x.ps && PS.click) PS.click(x.ps, 'Nova Bank', cust()).catch(function (e) { console.warn('[PulseStore] click not saved:', e.message); });
+        if (u) window.open(u, '_blank', 'noopener'); return !!u;
+      };
+      window.__PS_LINK = linkOf; window.__PS_OPEN = openLink;
       window.__PS_WOFFER = function (id, byStoreId) { return OFFERS.filter(function (y) { return byStoreId ? y.ps === id : y.id === id; })[0] || null; };   // TECH-10898: mock earning needs the store id and logo
       document.addEventListener('click', function (e) {   // Open again has no handler of its own to wrap
         var b = e.target.closest && e.target.closest('button, [role="button"]'); if (!b || !/^\s*Open again\s*$/.test(b.textContent)) return;
@@ -839,9 +848,10 @@ document.addEventListener('DOMContentLoaded', async function() {
       comp.state.active = act;
       if (!comp.__psAsked) {   // the customer's activations come from the store, so a reload keeps them (gap 3)
         comp.__psAsked = 1;
-        Promise.all([PS.customerActivations(cust()), PS.demoPurchases(cust()).catch(function () { return []; })]).then(function (res) {
+        Promise.all([PS.customerActivations(cust()), PS.demoPurchases(cust()).catch(function () { return []; }), (PS.customerClicks ? PS.customerClicks(cust()) : Promise.resolve([])).catch(function () { return []; })]).then(function (res) {
           var rows = res[0], used = res[1].filter(function (e) { return e.offer_kind !== 'clo'; })   // affiliate and promo offers the customer used: their demo purchases are stored (gap 4)
-            .map(function (e) { var w = list.filter(function (x) { return x.ps === e.offer_id; })[0]; return w && w.id; }).filter(Boolean);
+            .map(function (e) { var w = list.filter(function (x) { return x.ps === e.offer_id; })[0]; return w && w.id; }).filter(Boolean)
+            .concat((res[2] || []).map(function (sid) { var w = list.filter(function (x) { return x.ps === sid; })[0]; return w && w.id; }).filter(Boolean));   // link offers the customer opened (017)
           var mine = (rows || []).filter(function (r) { return r.bank === 'Nova Bank'; }).map(function (r) { return r.offer_id.toLowerCase(); });
           var first = !localStorage.getItem('pulse-wallet-seeded');
           if (first && !mine.length) {   // a new demo customer starts with two live offers on, saved to the store like a tap
@@ -1215,7 +1225,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     try { gameSync(comp); } catch (e) {}
     if (comp.__psChecking) return;
     comp.__psChecking = 1;
-    api('GET', '/earnings?customer_ref=' + encodeURIComponent(customer())).then(function (j) { sync(comp, (j.earnings || []).slice().reverse(), quiet); })   // oldest first, so the newest ends on top
+    api('GET', '/earnings?customer_ref=' + encodeURIComponent(customer())).then(function (j) { sync(comp, (j.earnings || []).filter(function (e) { return e.status !== 'in_progress'; }).slice().reverse(), quiet); })   // oldest first, so the newest ends on top
       .catch(function (err) { console.warn('[PulseStore] purchases not loaded:', err.message); })
       .then(function () { comp.__psChecking = 0; ready(comp, 'earn'); });
   }
@@ -1229,7 +1239,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     var a1 = comp.activate;
     comp.activate = function (id) {   // only offers with a tracking link (Shop now); a card + waits for the bank's upload
       var was = ((this.state && this.state.active) || []).indexOf(id) >= 0, r = a1.apply(this, arguments);
-      if (!was && window.__PS_LINK && window.__PS_LINK(id)) click(this, id);
+      void was;   // Shop now records a click for Affiliate Analytics (017), not an In progress purchase
       return r;
     };
   }
