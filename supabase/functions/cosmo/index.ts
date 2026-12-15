@@ -26,7 +26,10 @@ const RECHECK_AFTER_MS = 20_000;
 const MAX_ATTEMPTS = 5;
 const RESEND_SAFE_STATUSES = [401, 429, 502, 504];
 const CUSTOMER_REF = /^WALLET-[A-F0-9]{16}$/;
-const ALLOWED_ORIGINS = [/^https:\/\/dennisjed-lune\.github\.io$/, /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/];
+const ALLOWED_ORIGINS = [   // the demo pages: Dennis's GitHub Pages, Kareem's forks, the demo domain, and local development
+  /^https:\/\/dennisjed-lune\.github\.io$/, /^https:\/\/kareem-lunedata\.github\.io$/, /^https:\/\/mcdemo\.lunedata\.io$/,
+  /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/,
+];
 
 type Partner = { name: string; program: string; rate: number };
 const PARTNERS: Record<string, Partner> = {
