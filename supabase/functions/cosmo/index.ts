@@ -26,8 +26,9 @@ const RECHECK_AFTER_MS = 20_000;
 const MAX_ATTEMPTS = 5;
 const RESEND_SAFE_STATUSES = [401, 429, 502, 504];
 const CUSTOMER_REF = /^WALLET-[A-F0-9]{16}$/;
-const ALLOWED_ORIGINS = [   // the demo pages: Dennis's GitHub Pages, Kareem's forks, the demo domain, and local development
-  /^https:\/\/dennisjed-lune\.github\.io$/, /^https:\/\/kareem-lunedata\.github\.io$/, /^https:\/\/mcdemo\.lunedata\.io$/,
+const ALLOWED_ORIGINS = [   // the demo pages: Dennis's GitHub Pages, Kareem's forks, any lunedata.io host over HTTPS, and local development
+  /^https:\/\/dennisjed-lune\.github\.io$/, /^https:\/\/kareem-lunedata\.github\.io$/,
+  /^https:\/\/([a-z0-9-]+\.)*lunedata\.io$/,   // lunedata.io and every subdomain (mcdemo., or one per app), so a rename needs no change here
   /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/,
 ];
 
